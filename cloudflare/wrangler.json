@@ -1,0 +1,12 @@
+{
+  "name": "iuh-drl-cloud",
+  "account_id": "610e75bba35a13b08f6025665c3d0f6a",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "triggers": {"crons": ["* * * * *"]},
+  "vars": {"FREE_ONLY": "true"},
+  "d1_databases": [{"binding": "DB", "database_name": "iuh-drl-cloud-state", "database_id": "b5638a94-f33e-427b-8522-0ffd4ae6fbc7"}]
+}

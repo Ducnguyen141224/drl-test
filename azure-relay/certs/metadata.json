@@ -1,0 +1,9 @@
+{
+  "host": "doantn.iuh.edu.vn",
+  "intermediateSubject": "C=US\nO=DigiCert Inc\nOU=www.digicert.com\nCN=RapidSSL TLS RSA CA G1",
+  "intermediateIssuer": "C=US\nO=DigiCert Inc\nOU=www.digicert.com\nCN=DigiCert Global Root G2",
+  "fingerprint256": "44:22:E9:63:EE:53:CD:58:CC:9F:85:CD:40:BF:5F:FE:C0:09:5F:DF:1A:15:45:35:66:1C:1C:06:BC:AD:C6:9B",
+  "validTo": "Nov  2 12:24:33 2027 GMT",
+  "rootSubject": "C=US\nO=DigiCert Inc\nOU=www.digicert.com\nCN=DigiCert Global Root G2",
+  "verifiedAt": "2026-11-04T13:28:21.909Z"
+}

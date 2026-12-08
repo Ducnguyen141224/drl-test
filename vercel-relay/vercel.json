@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "",
+  "installCommand": "",
+  "regions": ["sin1"],
+  "functions": {"api/iuh.mjs": {"maxDuration": 15, "includeFiles": "certs/**"}},
+  "headers": [{"source": "/(.*)", "headers": [{"key": "Cache-Control", "value": "no-store"}, {"key": "X-Content-Type-Options", "value": "nosniff"}]}]
+}

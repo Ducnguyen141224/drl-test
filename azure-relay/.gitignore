@@ -1,0 +1,5 @@
+node_modules/
+.private/
+local.settings.json
+*.log
+*.zip

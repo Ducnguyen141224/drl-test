@@ -1,5 +1,9 @@
 # IUH DRL Telegram Bot
 
+## Bản chạy Cloudflare (không cần treo máy)
+
+Bản cloud riêng nằm trong [`cloudflare/`](cloudflare/README.md): Workers + D1 Free, kiểm tra mỗi 60 giây, webhook Telegram, `/dangnhap` qua trang HTTPS để tự nhập CAPTCHA trên điện thoại. Cookie được mã hóa; không lưu mật khẩu. Không nâng gói Paid hoặc bật dịch vụ trả phí. Xem hướng dẫn cloud để biết giới hạn, chốt an toàn chi phí và cách quay về local. Phần bên dưới mô tả **bản local**, mã local vẫn được giữ nguyên. Không chạy đồng thời local và cloud cho cùng token bot.
+
 Bot chạy local trên Windows, mở trang **Tra cứu** IUH bằng Chrome và gửi Telegram khi có hoạt động điểm rèn luyện mới hoặc một hoạt động cũ được mở đăng ký lại. Bot chỉ đọc dữ liệu, không tự đăng ký hoạt động.
 
 ## Chức năng

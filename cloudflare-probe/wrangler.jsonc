@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "iuh-http-feasibility-probe",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "LOGIN_PROBE_ENABLED": "false" },
+  "observability": { "enabled": false }
+}

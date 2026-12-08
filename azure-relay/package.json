@@ -1,0 +1,13 @@
+{
+  "name": "iuh-https-relay",
+  "private": true,
+  "type": "module",
+  "main": "src/azure.mjs",
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "diagnostic": "node scripts/diagnostic.mjs",
+    "certificate": "node --use-system-ca scripts/prepare-certificate.mjs"
+  },
+  "dependencies": {"@azure/functions": "4.7.2"}
+}

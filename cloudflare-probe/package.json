@@ -1,0 +1,26 @@
+{
+  "name": "iuh-cloudflare-probe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "check:local": "npm run build && node scripts/check-local.mjs",
+    "configure:remote": "node scripts/configure-remote.mjs",
+    "check:remote": "node scripts/check-remote.mjs",
+    "login:link": "node scripts/login-link.mjs",
+    "read:cpu": "node scripts/read-cpu.mjs",
+    "login": "wrangler login --device --browser=false --scopes account:read user:read workers_scripts:write workers_tail:read",
+    "whoami": "wrangler whoami",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "entities": "^6.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.0",
+    "miniflare": "^4.0.0",
+    "wrangler": "^4.0.0"
+  }
+}

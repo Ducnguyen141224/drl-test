@@ -1,0 +1,12 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const target = "https://iuh-http-feasibility-probe.iuh-cloudflare-probe.workers.dev";
+const token = (await fs.readFile(path.join(root, ".private/probe-token.txt"), "utf8")).trim();
+const health = await fetch(`${target}/health`, { redirect: "error" });
+const login = await fetch(`${target}/login`, { redirect: "error" });
+const ticket = await fetch(`${target}/auth/ticket`, { method: "POST", headers: { authorization: `Bearer ${token}` }, redirect: "error" });
+const report = { healthStatus: health.status, loginStatus: login.status, ticketStatus: ticket.status, loginProbeClosed: login.status === 401 && ticket.status === 401 };
+console.log(JSON.stringify(report));
+if (!health.ok || !report.loginProbeClosed) process.exitCode = 1;

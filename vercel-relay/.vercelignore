@@ -1,0 +1,9 @@
+.private/
+.vercel/
+node_modules/
+test/
+scripts/
+deploy/
+README.md
+.env*
+*.log
