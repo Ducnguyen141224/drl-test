@@ -11,6 +11,9 @@ const runtimeDir = path.dirname(config.eventStatePath);
 const offsetPath = path.join(runtimeDir, "telegram-offset.json");
 const lockPath = path.join(runtimeDir, "telegram-bot.lock");
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const captchaRequestPath = config.captchaRequestPath;
+const captchaAnswerPath = config.captchaAnswerPath;
+const CAPTCHA_ANSWER = /^[a-z0-9]{5}$/iu;
 let loginProcess = null;
 
 async function readJson(file, fallback) {
@@ -32,6 +35,44 @@ function formatTime(value) {
 
 async function sendText(chatId, text) {
   await telegram("sendMessage", { chat_id: chatId, text });
+}
+
+async function pendingCaptchaRequest() {
+  const request = await readJson(captchaRequestPath, null);
+  if (!request?.id) return null;
+  if (request.expiresAt && Date.parse(request.expiresAt) < Date.now()) return null;
+  return request;
+}
+
+async function saveCaptchaAnswer(request, code) {
+  await fs.mkdir(path.dirname(captchaAnswerPath), { recursive: true });
+  const temporary = `${captchaAnswerPath}.${process.pid}.tmp`;
+  await fs.writeFile(
+    temporary,
+    JSON.stringify({ id: request.id, code, answeredAt: new Date().toISOString() }, null, 2),
+    { mode: 0o600 },
+  );
+  await fs.rename(temporary, captchaAnswerPath);
+}
+
+function triggerAutoLogin() {
+  if (loginProcess && loginProcess.exitCode == null) {
+    return "🟡 Đang có một lần đăng nhập chạy dở, chờ chút.";
+  }
+  const child = spawn(process.execPath, [path.join(projectDir, "src", "iuh-login.js")], {
+    cwd: projectDir,
+    windowsHide: true,
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  loginProcess = child;
+  child.once("exit", (code) => {
+    if (loginProcess === child) loginProcess = null;
+    if (code === 0) {
+      sendText(config.telegramChatId, "✅ Đăng nhập tự động thành công. Bộ theo dõi tiếp tục chạy.")
+        .catch(console.error);
+    }
+  });
+  return "🔄 Đang đăng nhập IUH tự động. Nếu cần CAPTCHA, bot sẽ gửi ảnh cho bạn ngay.";
 }
 
 function triggerLogin() {
@@ -72,9 +113,18 @@ function publicHelp() {
 
 async function replyFor(message) {
   const { text, chat, from = {} } = message;
-  const command = text.trim().split(/\s/u)[0].split("@")[0].toLowerCase();
+  const trimmed = text.trim();
+  const command = trimmed.split(/\s/u)[0].split("@")[0].toLowerCase();
   const chatId = String(chat.id);
   const isAdmin = chatId === String(config.telegramChatId);
+
+  if (isAdmin && CAPTCHA_ANSWER.test(trimmed)) {
+    const request = await pendingCaptchaRequest();
+    if (request) {
+      await saveCaptchaAnswer(request, trimmed.toLowerCase());
+      return "🔓 Đã nhận CAPTCHA, đang đăng nhập IUH...";
+    }
+  }
 
   if (command === "/start") {
     await subscribe(config.subscriberStatePath, {
@@ -156,7 +206,7 @@ async function replyFor(message) {
   }
   if (command === "/dangnhap" || command === "/login") {
     if (!isAdmin) return "⛔ Lệnh /dangnhap chỉ dành cho chủ bot.";
-    return triggerLogin();
+    return /auto/iu.test(trimmed) ? triggerAutoLogin() : triggerLogin();
   }
   if (command === "/subscribers") {
     if (!isAdmin) return "⛔ Lệnh này chỉ dành cho chủ bot.";
@@ -220,7 +270,7 @@ async function main() {
         { command: "start", description: "Đăng ký và xem hướng dẫn" },
         { command: "status", description: "Kiểm tra trạng thái theo dõi" },
         { command: "events", description: "Xem hoạt động gần nhất" },
-        { command: "dangnhap", description: "Mở Chrome đăng nhập lại IUH" },
+        { command: "dangnhap", description: "Đăng nhập lại IUH (mở Chrome)" },
         { command: "subscribers", description: "Xem số người đăng ký" },
         { command: "help", description: "Xem hướng dẫn sử dụng" },
       ],

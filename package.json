@@ -12,7 +12,8 @@
     "login": "node src/login.js",
     "start": "node src/index.js",
     "check": "node src/index.js --once",
-    "test": "node --test"
+    "test": "node --test",
+    "login:auto": "node src/iuh-login.js"
   },
   "engines": {
     "node": ">=20"

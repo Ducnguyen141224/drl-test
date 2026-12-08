@@ -33,4 +33,20 @@ export const config = {
   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || "",
   telegramChatId: process.env.TELEGRAM_CHAT_ID || "",
   discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || "",
+
+  // Đăng nhập tự động (tài khoản cổng sinh viên)
+  iuhMssv: (process.env.IUH_MSSV || "").trim(),
+  iuhPassword: process.env.IUH_PASSWORD || "",
+  autoLogin: boolEnv("AUTO_LOGIN", true),
+  loginMaxAttempts: Math.min(3, Math.max(1, numberEnv("LOGIN_MAX_ATTEMPTS", 2))),
+  loginLockoutMinutes: Math.max(5, numberEnv("LOGIN_LOCKOUT_MINUTES", 15)),
+  loginStatePath: path.resolve(process.env.LOGIN_STATE_FILE || "data/iuh-login-state.json"),
+
+  // Giải CAPTCHA: "telegram" (chủ bot đọc hộ, miễn phí) hoặc "2captcha" (tự động, trả phí)
+  captchaProvider: (process.env.CAPTCHA_PROVIDER || "telegram").trim(),
+  captchaApiKey: (process.env.CAPTCHA_API_KEY || "").trim(),
+  captchaApiBase: (process.env.CAPTCHA_API_BASE || "https://2captcha.com").replace(/\/+$/u, ""),
+  captchaTimeoutMs: Math.max(60, numberEnv("CAPTCHA_TIMEOUT_SECONDS", 300)) * 1000,
+  captchaRequestPath: path.resolve(process.env.CAPTCHA_REQUEST_FILE || "data/captcha-request.json"),
+  captchaAnswerPath: path.resolve(process.env.CAPTCHA_ANSWER_FILE || "data/captcha-answer.json"),
 };

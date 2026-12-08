@@ -1,0 +1,1135 @@
+diff --git a/.env.example b/.env.example
+index c8944bb..4e74db1 100644
+--- a/.env.example
++++ b/.env.example
+@@ -3,8 +3,8 @@ TELEGRAM_BOT_TOKEN=
+ TELEGRAM_CHAT_ID=
+ DISCORD_WEBHOOK_URL=
+ 
+-# Kiem tra moi 60 giay (1 phut).
+-POLL_INTERVAL_SECONDS=60
++# Chu ky kiem tra. 900 = 15 phut (mac dinh cu la 60 giay).
++POLL_INTERVAL_SECONDS=900
+ NOTIFY_ON_FIRST_RUN=false
+ NOTIFY_ON_REOPEN=true
+ HEADLESS=true
+@@ -13,3 +13,20 @@ IUH_AUTH_STATE=.auth/iuh-storage-state.json
+ EVENT_STATE_FILE=data/events-state.json
+ TELEGRAM_SUBSCRIBERS_FILE=data/subscribers.json
+ # CHROME_EXECUTABLE_PATH=C:\Program Files\Google\Chrome\Application\chrome.exe
++
++# ---- Dang nhap IUH tu dong ----
++# Tai khoan cong sinh vien (chi luu tren may, .env da nam trong .gitignore).
++IUH_MSSV=
++IUH_PASSWORD=
++AUTO_LOGIN=true
++# So lan thu moi lan dang nhap. IUH khoa 15 phut sau vai lan sai -> de 1-2.
++LOGIN_MAX_ATTEMPTS=2
++LOGIN_LOCKOUT_MINUTES=15
++
++# Cach giai CAPTCHA:
++#   telegram  = bot gui anh CAPTCHA sang Telegram, chu bot nhap 5 ky tu (mien phi, chinh xac 100%)
++#   2captcha  = tu dong hoan toan qua API tra phi (~1 USD / 1000 lan, chinh xac 90-95%)
++CAPTCHA_PROVIDER=telegram
++CAPTCHA_API_KEY=
++CAPTCHA_API_BASE=https://2captcha.com
++CAPTCHA_TIMEOUT_SECONDS=300
+diff --git a/README.md b/README.md
+index 9e05c23..691dc64 100644
+--- a/README.md
++++ b/README.md
+@@ -16,7 +16,12 @@ Bot chạy local trên Windows, mở trang **Tra cứu** IUH bằng Chrome và g
+ - Hỗ trợ `/dangnhap` để mở Chrome trên máy chạy bot, nhập CAPTCHA và tự lưu phiên mới.
+ - Hỗ trợ nhiều người đăng ký nhận tin; quyền đăng nhập IUH và quản lý chỉ dành cho chủ bot.
+ 
+-Máy chạy bot phải đang bật, có mạng và đã đăng nhập Windows. IUH sử dụng CAPTCHA nên bot không thể đăng nhập hoàn toàn tự động hoặc bảo đảm phiên tồn tại vĩnh viễn.
++Máy chạy bot phải đang bật, có mạng và đã đăng nhập Windows.
++
++Bot **tự đăng nhập lại** khi phiên IUH hết hạn — xem [docs/DANG_NHAP_TU_DONG.md](docs/DANG_NHAP_TU_DONG.md).
++Có hai cách giải CAPTCHA: nhờ chủ bot đọc hộ qua Telegram (miễn phí, chính xác 100%) hoặc dùng
++API trả phí `2captcha` (tự động hoàn toàn). Lưu ý: IUH khóa đăng nhập **15 phút** sau vài lần sai,
++kể cả sai CAPTCHA, nên bot chỉ thử tối đa 2 lần mỗi lượt và tự dừng khi bị khóa.
+ 
+ ## Cài trên máy Windows mới
+ 
+@@ -45,6 +50,7 @@ Các lệnh Telegram:
+ - `/stop`: hủy nhận thông báo.
+ - `/help`: hướng dẫn nhanh.
+ - `/dangnhap`: chỉ chủ bot; mở Chrome để đăng nhập hoặc làm mới phiên IUH.
++- `/dangnhap auto`: chỉ chủ bot; chạy đăng nhập tự động ngay (không mở Chrome).
+ - `/subscribers`: chỉ chủ bot; xem số người đăng ký.
+ 
+ Nhấn nút **Menu** hoặc nhập dấu `/` trong ô chat để Telegram hiển thị danh sách lệnh trên. Bot tự đăng ký lại menu này mỗi lần khởi động.
+@@ -53,6 +59,26 @@ Log cục bộ nằm tại `data/local-service.log`, `data/watcher.log` và `dat
+ 
+ Nếu chỉ muốn chạy chung bằng terminal, dùng `npm run local`. Các hướng dẫn lệnh riêng bên dưới dùng cho kiểm tra hoặc vận hành thủ công.
+ 
++## Đăng nhập tự động
++
++Thêm vào `.env`:
++
++```ini
++IUH_MSSV=12345678
++IUH_PASSWORD=mat-khau-cua-ban
++AUTO_LOGIN=true
++CAPTCHA_PROVIDER=telegram     # hoac 2captcha
++POLL_INTERVAL_SECONDS=900     # kiem tra moi 15 phut
++```
++
++Chạy thử một lần: `npm run login:auto`.
++
++- `CAPTCHA_PROVIDER=telegram`: bot gửi ảnh CAPTCHA sang Telegram, bạn nhắn lại 5 ký tự là xong.
++  Cần tiến trình trả lời Telegram đang chạy (Bật bot.cmd hoặc `npm run local`).
++- `CAPTCHA_PROVIDER=2captcha`: điền `CAPTCHA_API_KEY`, bot tự giải, không cần bạn làm gì.
++
++Chi tiết, bảng mã lỗi và cách xử lý sự cố: [docs/DANG_NHAP_TU_DONG.md](docs/DANG_NHAP_TU_DONG.md).
++
+ ## 1. Cài đặt
+ 
+ ```powershell
+diff --git a/docs/DANG_NHAP_TU_DONG.md b/docs/DANG_NHAP_TU_DONG.md
+new file mode 100644
+index 0000000..f91caf5
+--- /dev/null
++++ b/docs/DANG_NHAP_TU_DONG.md
+@@ -0,0 +1,122 @@
++# Đăng nhập IUH tự động
++
++Bot tự đăng nhập lại khi phiên IUH hết hạn, không cần mở Chrome bằng tay.
++
++## Vì sao phải làm cẩn thận: IUH khóa 15 phút
++
++Trang đăng nhập IUH (`doantn.iuh.edu.vn`) đếm **mọi lần đăng nhập sai**, kể cả khi chỉ sai CAPTCHA.
++Sau vài lần sai liên tiếp, hệ thống trả về:
++
++> Bạn đã đăng nhập sai quá nhiều lần. Vui lòng thử lại sau 15 phút.
++
++Khóa này **theo địa chỉ IP**, không phải theo phiên: đổi cookie, mở trình duyệt khác vẫn bị khóa.
++Vì vậy cách làm "đoán CAPTCHA rồi thử lại 10 lần" là **có hại** — nó tự khóa mình 15 phút.
++
++Thiết kế trong repo này phản ánh đúng điều đó:
++
++- Mỗi lần đăng nhập chỉ thử tối đa `LOGIN_MAX_ATTEMPTS` lần (mặc định **2**).
++- Đọc được thông báo khóa là **ghi mốc thời gian** và **không thử lại** cho tới khi hết hạn.
++- Không có vòng lặp thử lại vô hạn ở bất cứ đâu.
++
++## Hai cách giải CAPTCHA
++
++### 1. `CAPTCHA_PROVIDER=telegram` — miễn phí, chính xác 100%
++
++Khi cần đăng nhập, bot gửi **ảnh CAPTCHA** sang Telegram cho chủ bot. Bạn nhìn rồi nhắn lại 5 ký tự.
++
++```
++🔐 CAPTCHA đăng nhập IUH
++Nhập 5 ký tự trong ảnh (chỉ chữ thường và số), gửi lại đây là bot đăng nhập ngay.
++```
++
++Gõ `a1b2c` → bot đăng nhập, lưu phiên, tiếp tục theo dõi. Mất khoảng 5 giây.
++
++Yêu cầu: tiến trình trả lời Telegram phải đang chạy (chạy bằng **Bật bot.cmd** hoặc `npm run local`),
++vì chính nó nhận tin nhắn CAPTCHA của bạn. Nếu chỉ chạy `npm start` thì không ai trả lời tin nhắn.
++
++### 2. `CAPTCHA_PROVIDER=2captcha` — tự động hoàn toàn, trả phí
++
++Điền `CAPTCHA_API_KEY` (đăng ký tại 2captcha.com hoặc dịch vụ tương thích API).
++
++- Giá tham khảo: khoảng **0,5–1 USD cho 1000 lần** giải.
++- Độ chính xác thực tế 90–95% → khoảng 1/10 lần đăng nhập phải chờ khóa 15 phút rồi thử lại.
++
++Với bot chỉ đăng nhập khi phiên hết hạn (vài ngày một lần), chi phí gần như bằng 0.
++
++## Cấu hình
++
++Thêm vào `.env`:
++
++```ini
++IUH_MSSV=12345678
++IUH_PASSWORD=mat-khau-cua-ban
++AUTO_LOGIN=true
++LOGIN_MAX_ATTEMPTS=2
++LOGIN_LOCKOUT_MINUTES=15
++
++CAPTCHA_PROVIDER=telegram
++CAPTCHA_API_KEY=
++CAPTCHA_TIMEOUT_SECONDS=300
++
++# Kiểm tra hoạt động mỗi 15 phút
++POLL_INTERVAL_SECONDS=900
++```
++
++`IUH_PASSWORD` chỉ nằm trong `.env` trên máy bạn; `.env` đã có trong `.gitignore` nên không bị đẩy lên Git.
++Bot **không** gửi mật khẩu đi đâu ngoài chính trang đăng nhập IUH.
++
++## Cách hoạt động
++
++```
++Bộ theo dõi đọc trang Tra cứu
++        │
++        ├── còn phiên  → lấy danh sách hoạt động, lưu cookie mới
++        │
++        └── hết phiên  → tự đăng nhập:
++                         1. GET login.html   → lấy csrf + cookie PHPSESSID
++                         2. GET captcha.php  → lấy ảnh CAPTCHA (dùng một lần)
++                         3. giải CAPTCHA     → Telegram hoặc 2captcha
++                         4. POST login.html  → đọc kết quả
++                         5. kiểm tra lại     → phải thấy bảng tblDoanvien
++                         6. ghi file phiên   → .auth/iuh-storage-state.json
++                         7. quay lại bước đọc trang, không cần khởi động lại
++```
++
++Phân loại phản hồi sau khi POST:
++
++| Phản hồi của IUH | Ý nghĩa | Bot làm gì |
++|---|---|---|
++| `Mã xác nhận không đúng` | CAPTCHA sai | thử lại (tối đa `LOGIN_MAX_ATTEMPTS`) |
++| `MSSV hoặc mật khẩu không đúng` | sai tài khoản | **dừng ngay**, báo Telegram |
++| `Phiên làm việc đã hết hạn` | csrf cũ | lấy csrf mới rồi thử lại |
++| `đăng nhập sai quá nhiều lần` | đang bị khóa | **ghi mốc khóa, không thử lại** |
++
++## Lệnh
++
++```powershell
++npm run login:auto   # đăng nhập tự động một lần
++npm run login        # đăng nhập thủ công bằng Chrome (dự phòng)
++```
++
++Trên Telegram (chỉ chủ bot):
++
++- `/dangnhap` — mở Chrome trên máy để đăng nhập thủ công.
++- `/dangnhap auto` — chạy đăng nhập tự động ngay.
++- Nhắn 5 ký tự khi bot đang chờ CAPTCHA — trả lời cho ảnh vừa gửi.
++
++## Xử lý sự cố
++
++**Bot báo "IUH đang tạm khóa đăng nhập"**
++Đúng như thông báo: chờ đủ 15 phút. Mốc khóa lưu ở `data/iuh-login-state.json`.
++Muốn thử sớm hơn thì xóa `lockedUntil` trong file đó, nhưng đừng làm vậy nhiều lần.
++
++**Bot báo "sai MSSV hoặc mật khẩu"**
++Kiểm tra `IUH_MSSV` / `IUH_PASSWORD`: đăng nhập thử bằng trình duyệt tại `sv.iuh.edu.vn`.
++Lưu ý mật khẩu có phân biệt chữ hoa/thường và có thể có ký tự đặc biệt — không đặt trong dấu nháy
++nếu mật khẩu có dấu `#`.
++
++**Bot gửi ảnh CAPTCHA nhưng không nhận được trả lời**
++Tiến trình trả lời Telegram chưa chạy. Bật bằng **Bật bot.cmd** (hoặc `npm run local`), rồi thử lại.
++
++**Muốn quay lại đăng nhập thủ công**
++Đặt `AUTO_LOGIN=false`, hoặc dùng `/dangnhap` để mở Chrome.
+diff --git a/package.json b/package.json
+index 1509ad3..e5a0fba 100644
+--- a/package.json
++++ b/package.json
+@@ -12,7 +12,8 @@
+     "login": "node src/login.js",
+     "start": "node src/index.js",
+     "check": "node src/index.js --once",
+-    "test": "node --test"
++    "test": "node --test",
++    "login:auto": "node src/iuh-login.js"
+   },
+   "engines": {
+     "node": ">=20"
+diff --git a/src/config.js b/src/config.js
+index c4a18b8..0d274cb 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -33,4 +33,20 @@ export const config = {
+   telegramBotToken: process.env.TELEGRAM_BOT_TOKEN || "",
+   telegramChatId: process.env.TELEGRAM_CHAT_ID || "",
+   discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || "",
++
++  // Đăng nhập tự động (tài khoản cổng sinh viên)
++  iuhMssv: (process.env.IUH_MSSV || "").trim(),
++  iuhPassword: process.env.IUH_PASSWORD || "",
++  autoLogin: boolEnv("AUTO_LOGIN", true),
++  loginMaxAttempts: Math.min(3, Math.max(1, numberEnv("LOGIN_MAX_ATTEMPTS", 2))),
++  loginLockoutMinutes: Math.max(5, numberEnv("LOGIN_LOCKOUT_MINUTES", 15)),
++  loginStatePath: path.resolve(process.env.LOGIN_STATE_FILE || "data/iuh-login-state.json"),
++
++  // Giải CAPTCHA: "telegram" (chủ bot đọc hộ, miễn phí) hoặc "2captcha" (tự động, trả phí)
++  captchaProvider: (process.env.CAPTCHA_PROVIDER || "telegram").trim(),
++  captchaApiKey: (process.env.CAPTCHA_API_KEY || "").trim(),
++  captchaApiBase: (process.env.CAPTCHA_API_BASE || "https://2captcha.com").replace(/\/+$/u, ""),
++  captchaTimeoutMs: Math.max(60, numberEnv("CAPTCHA_TIMEOUT_SECONDS", 300)) * 1000,
++  captchaRequestPath: path.resolve(process.env.CAPTCHA_REQUEST_FILE || "data/captcha-request.json"),
++  captchaAnswerPath: path.resolve(process.env.CAPTCHA_ANSWER_FILE || "data/captcha-answer.json"),
+ };
+diff --git a/src/cookies.js b/src/cookies.js
+new file mode 100644
+index 0000000..d4d216a
+--- /dev/null
++++ b/src/cookies.js
+@@ -0,0 +1,78 @@
++const HOST_DOMAIN = ".doantn.iuh.edu.vn";
++
++function parseSetCookie(line) {
++  const parts = line.split(";");
++  const [pair, ...attributes] = parts;
++  const index = pair.indexOf("=");
++  if (index < 0) return null;
++  const cookie = {
++    name: pair.slice(0, index).trim(),
++    value: pair.slice(index + 1).trim(),
++    domain: HOST_DOMAIN,
++    path: "/",
++    expires: -1,
++    httpOnly: false,
++    secure: false,
++    sameSite: "Lax",
++  };
++  for (const attribute of attributes) {
++    const [rawKey, ...rest] = attribute.split("=");
++    const key = rawKey.trim().toLowerCase();
++    const value = rest.join("=").trim();
++    if (key === "path" && value) cookie.path = value;
++    else if (key === "domain" && value) cookie.domain = value.startsWith(".") ? value : `.${value}`;
++    else if (key === "expires") {
++      const time = Date.parse(value);
++      if (Number.isFinite(time)) cookie.expires = Math.floor(time / 1000);
++    } else if (key === "max-age") {
++      const seconds = Number(value);
++      if (Number.isFinite(seconds)) cookie.expires = Math.floor(Date.now() / 1000) + seconds;
++    } else if (key === "httponly") cookie.httpOnly = true;
++    else if (key === "secure") cookie.secure = true;
++    else if (key === "samesite" && value) {
++      const normalized = value.toLowerCase();
++      cookie.sameSite = normalized === "strict" ? "Strict" : normalized === "none" ? "None" : "Lax";
++    }
++  }
++  return cookie;
++}
++
++export class CookieJar {
++  constructor(cookies = []) {
++    this.cookies = new Map(cookies.map((cookie) => [cookie.name, cookie]));
++  }
++
++  absorb(response) {
++    const lines = typeof response.headers.getSetCookie === "function"
++      ? response.headers.getSetCookie()
++      : [];
++    for (const line of lines) {
++      const cookie = parseSetCookie(line);
++      if (!cookie) continue;
++      if (cookie.expires !== -1 && cookie.expires * 1000 < Date.now()) {
++        this.cookies.delete(cookie.name);
++      } else {
++        this.cookies.set(cookie.name, cookie);
++      }
++    }
++    return this;
++  }
++
++  header() {
++    return [...this.cookies.values()].map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
++  }
++
++  isEmpty() {
++    return this.cookies.size === 0;
++  }
++
++  toStorageState() {
++    const now = Math.floor(Date.now() / 1000);
++    return {
++      cookies: [...this.cookies.values()].filter(
++        (cookie) => cookie.expires === -1 || cookie.expires > now,
++      ),
++      origins: [],
++    };
++  }
++}
+diff --git a/src/index.js b/src/index.js
+index 53ea1fc..f793f91 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -3,6 +3,7 @@ import path from "node:path";
+ import { launchChrome, readEvents } from "./browser.js";
+ import { config } from "./config.js";
+ import { formatNotification, normalizeEvent } from "./core.js";
++import { autoLoginOnce } from "./iuh-login.js";
+ import { createNotifier } from "./notifier.js";
+ import { acquireProcessLock, readJson, writeJson } from "./storage.js";
+ import { applyObservation } from "./watcher-state.js";
+@@ -57,6 +58,7 @@ async function main() {
+   let blockedSignature;
+   let stopping = false;
+   let failures = 0;
++  let waitMs = config.pollIntervalMs;
+   process.once("SIGINT", () => { stopping = true; });
+   process.once("SIGTERM", () => { stopping = true; });
+   console.log(`Theo dõi IUH mỗi ${config.pollIntervalMs / 1000}s, tự tải lại phiên khi đăng nhập lại.`);
+@@ -64,7 +66,7 @@ async function main() {
+     do {
+       let state = await loadState();
+       await drainNotifications(state);
+-      let waitMs = config.pollIntervalMs;
++      waitMs = config.pollIntervalMs;
+       try {
+         const signature = await authSignature();
+         if (!signature || signature === blockedSignature) {
+@@ -102,28 +104,60 @@ async function main() {
+         console.log(`[${new Date().toISOString()}] ${events.length} hoạt động, đã lưu phiên và trạng thái.`);
+       } catch (error) {
+         const authRequired = error.code === "AUTH_REQUIRED";
+-        if (authRequired) {
+-          error.message = (await authSignature())
+-            ? "Phiên IUH hết hạn. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập lại."
+-            : "Chưa có phiên IUH. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập một lần.";
+-        }
+-        state = await loadState();
+-        state.lastError = `${error.code || error.name}:${error.message}`;
+-        state.attemptedAt = new Date().toISOString();
+-        state.authStatus = authRequired ? "required" : "error";
+-        if (authRequired) blockedSignature = loadedSignature || null;
+-        await saveState(state);
+-        if (state.lastAlertedError !== state.lastError) {
++        let recoveredByLogin = false;
++
++        if (authRequired && config.autoLogin && !stopping) {
+           try {
+-            await notifier.sendAdmin(`⚠️ Bot IUH cần chú ý\n\n${error.message}`);
+-            state.lastAlertedError = state.lastError;
+-            await saveState(state);
+-          } catch (notifyError) { console.error(notifyError.message); }
++            console.log(`[${new Date().toISOString()}] Phiên IUH hết hạn, đang thử đăng nhập tự động...`);
++            const result = await autoLoginOnce();
++            console.log(`[${new Date().toISOString()}] Đăng nhập tự động thành công sau ${result.attempts} lần thử.`);
++            blockedSignature = null;
++            loadedSignature = null;
++            failures = 0;
++            waitMs = 0;
++            recoveredByLogin = true;
++          } catch (loginError) {
++            error.loginError = loginError;
++            console.error(`[${new Date().toISOString()}] Đăng nhập tự động thất bại: ${loginError.message}`);
++            if (loginError.code === "LOCKED" && loginError.lockedUntil) {
++              const remaining = Date.parse(loginError.lockedUntil) - Date.now();
++              waitMs = Math.max(config.pollIntervalMs, Math.min(remaining + 60_000, 60 * 60_000));
++            } else {
++              // Thất bại vì lý do khác (hết giờ nhập CAPTCHA, mạng...) thì chờ 10 phút mới thử lại,
++              // tránh gửi ảnh CAPTCHA liên tục và tránh dồn dập vào server IUH.
++              waitMs = Math.max(waitMs, 10 * 60_000);
++            }
++          }
++        }
++
++        if (!recoveredByLogin) {
++          if (authRequired) {
++            error.message = error.loginError
++              ? `${error.loginError.message}\nGửi /dangnhap nếu muốn đăng nhập thủ công bằng Chrome.`
++              : (await authSignature())
++                ? "Phiên IUH hết hạn. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập lại."
++                : "Chưa có phiên IUH. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập một lần.";
++          }
++          state = await loadState();
++          state.lastError = `${error.code || error.name}:${error.message}`;
++          state.attemptedAt = new Date().toISOString();
++          state.authStatus = authRequired ? "required" : "error";
++          if (authRequired) blockedSignature = loadedSignature || null;
++          await saveState(state);
++          if (state.lastAlertedError !== state.lastError) {
++            try {
++              await notifier.sendAdmin(`⚠️ Bot IUH cần chú ý\n\n${error.message}`);
++              state.lastAlertedError = state.lastError;
++              await saveState(state);
++            } catch (notifyError) { console.error(notifyError.message); }
++          }
++          console.error(`[${new Date().toISOString()}] ${error.message}`);
++          if (!authRequired) failures += 1;
++          if (!authRequired) {
++            waitMs = Math.min(300_000, config.pollIntervalMs * 2 ** Math.min(failures, 4));
++          }
++          if (once) process.exitCode = authRequired ? 2 : 1;
+         }
+-        console.error(`[${new Date().toISOString()}] ${error.message}`);
+-        if (!authRequired) failures += 1;
+-        waitMs = authRequired ? config.pollIntervalMs : Math.min(300_000, config.pollIntervalMs * 2 ** Math.min(failures, 4));
+-        if (once) process.exitCode = authRequired ? 2 : 1;
+       }
+       if (once || stopping) break;
+       await new Promise((resolve) => {
+diff --git a/src/iuh-captcha.js b/src/iuh-captcha.js
+new file mode 100644
+index 0000000..ae6ba53
+--- /dev/null
++++ b/src/iuh-captcha.js
+@@ -0,0 +1,155 @@
++import crypto from "node:crypto";
++import path from "node:path";
++import fs from "node:fs/promises";
++import { createTelegramClient } from "./telegram-api.js";
++
++const CAPTCHA_PATTERN = /^[a-z0-9]{5}$/u;
++
++export function normalizeCaptchaAnswer(value) {
++  const cleaned = String(value || "").toLowerCase().replace(/[^a-z0-9]/gu, "");
++  return CAPTCHA_PATTERN.test(cleaned) ? cleaned : null;
++}
++
++async function readJsonQuiet(file) {
++  try {
++    return JSON.parse(await fs.readFile(file, "utf8"));
++  } catch {
++    return null;
++  }
++}
++
++async function writeJson(file, value) {
++  await fs.mkdir(path.dirname(file), { recursive: true });
++  const temporary = `${file}.${process.pid}.tmp`;
++  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
++  await fs.rename(temporary, file);
++}
++
++/**
++ * Gửi ảnh CAPTCHA sang Telegram cho chủ bot tự đọc rồi trả lời.
++ * Tiến trình trả lời Telegram (telegram-bot.js) bắt tin nhắn 5 ký tự và ghi file đáp án.
++ */
++async function solveWithTelegram(image, options) {
++  const { telegramBotToken, telegramChatId, requestPath, answerPath, timeoutMs } = options;
++  if (!telegramBotToken || !telegramChatId) {
++    throw new Error("Thiếu TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID nên không thể nhờ đọc CAPTCHA qua Telegram.");
++  }
++
++  const id = crypto.randomUUID();
++  await fs.mkdir(path.dirname(requestPath), { recursive: true });
++  await fs.rm(answerPath, { force: true }).catch(() => {});
++  await writeJson(requestPath, {
++    id,
++    requestedAt: new Date().toISOString(),
++    chatId: String(telegramChatId),
++    expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
++  });
++
++  const telegram = createTelegramClient(telegramBotToken);
++  const form = new FormData();
++  form.append("chat_id", String(telegramChatId));
++  form.append("caption", [
++    "🔐 CAPTCHA đăng nhập IUH",
++    "",
++    "Nhập 5 ký tự trong ảnh (chỉ chữ thường và số), gửi lại đây là bot đăng nhập ngay.",
++    "Cần đúng ngay lần đầu: IUH khóa 15 phút sau vài lần sai.",
++    `Hết hạn sau ${Math.round(timeoutMs / 60_000)} phút.`,
++  ].join("\n"));
++  form.append("photo", new Blob([image], { type: "image/jpeg" }), "captcha.jpg");
++
++  const response = await fetch(`https://api.telegram.org/bot${telegramBotToken}/sendPhoto`, {
++    method: "POST",
++    body: form,
++    signal: AbortSignal.timeout(60_000),
++  });
++  const payload = await response.json().catch(() => null);
++  if (!response.ok || payload?.ok !== true) {
++    await fs.rm(requestPath, { force: true }).catch(() => {});
++    throw new Error(`Không gửi được ảnh CAPTCHA qua Telegram (HTTP ${response.status}).`);
++  }
++
++  const deadline = Date.now() + timeoutMs;
++  let answered = false;
++  try {
++    while (Date.now() < deadline) {
++      const answer = await readJsonQuiet(answerPath);
++      if (answer?.id === id) {
++        const code = normalizeCaptchaAnswer(answer.code);
++        if (code) {
++          answered = true;
++          return code;
++        }
++      }
++      await new Promise((resolve) => setTimeout(resolve, 1000));
++    }
++    throw new Error("Hết thời gian chờ nhập CAPTCHA trên Telegram.");
++  } finally {
++    await fs.rm(requestPath, { force: true }).catch(() => {});
++    await fs.rm(answerPath, { force: true }).catch(() => {});
++    if (!answered) {
++      await telegram("sendMessage", {
++        chat_id: String(telegramChatId),
++        text: "— Đã hết hạn nhập CAPTCHA, lần sau bot sẽ gửi lại ảnh mới. —",
++      }).catch(() => {});
++    }
++  }
++}
++
++/**
++ * Dịch vụ giải CAPTCHA trả phí (API tương thích 2Captcha).
++ * Độ chính xác thực tế 90–95%, đủ để gần như không bị khóa 15 phút.
++ */
++async function solveWith2Captcha(image, options) {
++  const { apiKey, baseUrl, timeoutMs } = options;
++  if (!apiKey) throw new Error("Chưa cấu hình CAPTCHA_API_KEY cho dịch vụ giải CAPTCHA.");
++
++  const submitBody = new URLSearchParams({
++    key: apiKey,
++    method: "base64",
++    body: image.toString("base64"),
++    json: "1",
++    language: "1",
++  });
++  const submit = await fetch(`${baseUrl}/in.php`, {
++    method: "POST",
++    body: submitBody,
++    signal: AbortSignal.timeout(60_000),
++  }).then((response) => response.json()).catch(() => null);
++  if (!submit || submit.status !== 1) {
++    throw new Error(`Dịch vụ giải CAPTCHA từ chối ảnh: ${submit?.request || "không rõ lỗi"}.`);
++  }
++
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    await new Promise((resolve) => setTimeout(resolve, 5000));
++    const query = new URLSearchParams({
++      key: apiKey,
++      action: "get",
++      id: String(submit.request),
++      json: "1",
++    });
++    const result = await fetch(`${baseUrl}/res.php?${query}`, {
++      signal: AbortSignal.timeout(30_000),
++    }).then((response) => response.json()).catch(() => null);
++    if (result?.status === 1) {
++      const code = normalizeCaptchaAnswer(result.request);
++      if (!code) throw new Error("Dịch vụ trả về chuỗi không hợp lệ.");
++      return code;
++    }
++    if (result?.request && result.request !== "CAPCHA_NOT_READY") {
++      throw new Error(`Dịch vụ giải CAPTCHA báo lỗi: ${result.request}.`);
++    }
++  }
++  throw new Error("Hết thời gian chờ dịch vụ giải CAPTCHA.");
++}
++
++export async function solveCaptcha(image, options) {
++  const provider = (options.provider || "").toLowerCase();
++  if (provider === "telegram") return solveWithTelegram(image, options);
++  if (provider === "2captcha" || provider === "anticaptcha" || provider === "capmonster") {
++    return solveWith2Captcha(image, options);
++  }
++  throw new Error(
++    `CAPTCHA_PROVIDER không hợp lệ: "${options.provider}". Chọn "telegram" hoặc "2captcha".`,
++  );
++}
+diff --git a/src/iuh-login.js b/src/iuh-login.js
+new file mode 100644
+index 0000000..7cda82d
+--- /dev/null
++++ b/src/iuh-login.js
+@@ -0,0 +1,240 @@
++import fs from "node:fs/promises";
++import path from "node:path";
++import { CookieJar } from "./cookies.js";
++import { config } from "./config.js";
++import { createTelegramClient } from "./telegram-api.js";
++import { solveCaptcha } from "./iuh-captcha.js";
++import { writeJson } from "./storage.js";
++
++const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
++
++const MESSAGES = {
++  captchaWrong: "Mã xác nhận không đúng",
++  badCredentials: "MSSV hoặc mật khẩu không đúng",
++  csrfExpired: "Phiên làm việc đã hết hạn",
++  locked: "quá nhiều lần",
++  lockedDetail: "Bạn đã đăng nhập sai quá nhiều lần",
++};
++
++function loginOrigin() {
++  return new URL(config.url).origin;
++}
++
++function baseHeaders(referer) {
++  return {
++    "user-agent": USER_AGENT,
++    accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
++    "accept-language": "vi-VN,vi;q=0.9,en;q=0.8",
++    ...(referer ? { referer } : {}),
++  };
++}
++
++function classify(body) {
++  const text = String(body || "");
++  if (text.includes(MESSAGES.locked) || text.includes(MESSAGES.lockedDetail)) return "locked";
++  if (text.includes(MESSAGES.captchaWrong)) return "captcha_wrong";
++  if (text.includes(MESSAGES.badCredentials)) return "bad_credentials";
++  if (text.includes(MESSAGES.csrfExpired)) return "csrf_expired";
++  return "unknown";
++}
++
++async function readJsonQuiet(file, fallback = null) {
++  try {
++    return JSON.parse(await fs.readFile(file, "utf8"));
++  } catch (error) {
++    if (error.code === "ENOENT") return fallback;
++    throw error;
++  }
++}
++
++async function extractCsrf(html) {
++  const match = html.match(/name="csrf"\s+value="([^"]+)"/u);
++  if (!match) throw new Error("Không tìm thấy mã CSRF trên trang đăng nhập IUH.");
++  return match[1];
++}
++
++async function fetchText(url, jar, options = {}) {
++  const response = await fetch(url, {
++    method: "GET",
++    headers: { ...baseHeaders(options.referer), cookie: jar.header() },
++    redirect: "follow",
++    signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
++  });
++  jar.absorb(response);
++  const body = await response.text();
++  return { response, body };
++}
++
++async function fetchCaptcha(origin, jar) {
++  const response = await fetch(`${origin}/captcha/captcha.php`, {
++    headers: { ...baseHeaders(`${origin}/login.html`), cookie: jar.header() },
++    signal: AbortSignal.timeout(30_000),
++  });
++  jar.absorb(response);
++  if (!response.ok) throw new Error(`Không tải được ảnh CAPTCHA (HTTP ${response.status}).`);
++  const buffer = Buffer.from(await response.arrayBuffer());
++  if (buffer.length < 100) throw new Error("Ảnh CAPTCHA rỗng.");
++  return buffer;
++}
++
++async function verifySession(origin, jar) {
++  const { body } = await fetchText(config.url, jar, { referer: `${origin}/login.html` });
++  return body.includes("tblDoanvien");
++}
++
++export async function readLoginCooldown() {
++  const state = await readJsonQuiet(config.loginStatePath, {});
++  const until = state?.lockedUntil ? Date.parse(state.lockedUntil) : 0;
++  if (Number.isFinite(until) && until > Date.now()) {
++    return { lockedUntil: state.lockedUntil, remainingMs: until - Date.now() };
++  }
++  return null;
++}
++
++async function saveLoginState(patch) {
++  const previous = await readJsonQuiet(config.loginStatePath, {});
++  await writeJson(config.loginStatePath, { ...previous, ...patch, updatedAt: new Date().toISOString() });
++}
++
++async function notifyAdmin(text) {
++  if (!config.telegramBotToken || !config.telegramChatId) return;
++  const telegram = createTelegramClient(config.telegramBotToken);
++  await telegram("sendMessage", {
++    chat_id: String(config.telegramChatId),
++    text,
++    disable_web_page_preview: true,
++  }).catch(() => {});
++}
++
++/**
++ * Thực hiện một lần đăng nhập IUH tự động: lấy CSRF -> lấy CAPTCHA -> giải -> POST -> lưu phiên.
++ * Trả về { ok: true } khi đã ghi file session, ném lỗi có .code khi thất bại.
++ */
++export async function autoLoginOnce({ solver } = {}) {
++  const origin = loginOrigin();
++  if (!config.iuhMssv || !config.iuhPassword) {
++    const error = new Error("Thiếu IUH_MSSV hoặc IUH_PASSWORD trong .env.");
++    error.code = "MISSING_CREDENTIALS";
++    throw error;
++  }
++
++  const cooldown = await readLoginCooldown();
++  if (cooldown) {
++    const error = new Error(
++      `IUH đang tạm khóa đăng nhập, còn ${Math.ceil(cooldown.remainingMs / 60_000)} phút.`,
++    );
++    error.code = "LOCKED";
++    error.lockedUntil = cooldown.lockedUntil;
++    throw error;
++  }
++
++  const jar = new CookieJar();
++  const maxAttempts = Math.max(1, config.loginMaxAttempts);
++  let lastError;
++
++  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
++    try {
++      const { body: loginPage } = await fetchText(`${origin}/login.html`, jar);
++      const csrf = await extractCsrf(loginPage);
++      const captchaImage = await fetchCaptcha(origin, jar);
++
++      const code = await (solver
++        ? solver(captchaImage)
++        : solveCaptcha(captchaImage, {
++          provider: config.captchaProvider,
++          apiKey: config.captchaApiKey,
++          baseUrl: config.captchaApiBase,
++          timeoutMs: config.captchaTimeoutMs,
++          telegramBotToken: config.telegramBotToken,
++          telegramChatId: config.telegramChatId,
++          requestPath: config.captchaRequestPath,
++          answerPath: config.captchaAnswerPath,
++        }));
++
++      const form = new URLSearchParams({
++        csrf,
++        mssv: config.iuhMssv,
++        password: config.iuhPassword,
++        security_code: code,
++        btLogin: "",
++      });
++      const response = await fetch(`${origin}/login.html`, {
++        method: "POST",
++        headers: {
++          ...baseHeaders(`${origin}/login.html`),
++          origin,
++          "content-type": "application/x-www-form-urlencoded",
++          cookie: jar.header(),
++        },
++        body: form.toString(),
++        redirect: "follow",
++        signal: AbortSignal.timeout(45_000),
++      });
++      jar.absorb(response);
++      const outcome = classify(await response.text());
++
++      if (outcome === "captcha_wrong") {
++        lastError = new Error(`CAPTCHA "${code}" bị IUH từ chối (lần ${attempt}/${maxAttempts}).`);
++        lastError.code = "CAPTCHA_WRONG";
++        continue;
++      }
++      if (outcome === "csrf_expired") {
++        lastError = new Error("CSRF hết hạn, thử lại với mã mới.");
++        lastError.code = "CSRF_EXPIRED";
++        continue;
++      }
++      if (outcome === "bad_credentials") {
++        const error = new Error("IUH báo sai MSSV hoặc mật khẩu. Kiểm tra IUH_MSSV/IUH_PASSWORD trong .env.");
++        error.code = "BAD_CREDENTIALS";
++        error.fatal = true;
++        throw error;
++      }
++      if (outcome === "locked") {
++        const until = new Date(Date.now() + config.loginLockoutMinutes * 60_000).toISOString();
++        await saveLoginState({ lockedUntil: until, lastCode: code, lastOutcome: outcome });
++        const error = new Error(
++          `IUH khóa đăng nhập ${config.loginLockoutMinutes} phút vì sai quá nhiều lần.`,
++        );
++        error.code = "LOCKED";
++        error.lockedUntil = until;
++        throw error;
++      }
++
++      if (!(await verifySession(origin, jar))) {
++        lastError = new Error("Đăng nhập không lỗi nhưng chưa thấy bảng hoạt động; thử lại.");
++        lastError.code = "VERIFY_FAILED";
++        continue;
++      }
++
++      await fs.mkdir(path.dirname(config.authStatePath), { recursive: true });
++      await writeJson(config.authStatePath, jar.toStorageState());
++      await saveLoginState({
++        lockedUntil: null,
++        lastSuccessAt: new Date().toISOString(),
++        lastOutcome: "ok",
++        attempts: attempt,
++      });
++      return { ok: true, attempts: attempt };
++    } catch (error) {
++      if (error.fatal || error.code === "LOCKED") throw error;
++      lastError = error;
++      if (error.code && !["CAPTCHA_WRONG", "CSRF_EXPIRED", "VERIFY_FAILED"].includes(error.code)) throw error;
++    }
++  }
++
++  await saveLoginState({ lastFailureAt: new Date().toISOString(), lastOutcome: lastError?.code || "unknown" });
++  const error = new Error(lastError?.message || "Đăng nhập IUH tự động thất bại.");
++  error.code = lastError?.code || "LOGIN_FAILED";
++  throw error;
++}
++
++if (process.argv[1] && process.argv[1].endsWith("iuh-login.js")) {
++  autoLoginOnce()
++    .then(() => {
++      console.log("Đăng nhập IUH tự động thành công, đã lưu phiên.");
++    })
++    .catch((error) => {
++      console.error(`Đăng nhập IUH tự động thất bại: ${error.message}`);
++      process.exitCode = error.code === "LOCKED" ? 4 : 1;
++    });
++}
+diff --git a/src/telegram-bot.js b/src/telegram-bot.js
+index f923ca0..da574fc 100644
+--- a/src/telegram-bot.js
++++ b/src/telegram-bot.js
+@@ -11,6 +11,9 @@ const runtimeDir = path.dirname(config.eventStatePath);
+ const offsetPath = path.join(runtimeDir, "telegram-offset.json");
+ const lockPath = path.join(runtimeDir, "telegram-bot.lock");
+ const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
++const captchaRequestPath = config.captchaRequestPath;
++const captchaAnswerPath = config.captchaAnswerPath;
++const CAPTCHA_ANSWER = /^[a-z0-9]{5}$/iu;
+ let loginProcess = null;
+ 
+ async function readJson(file, fallback) {
+@@ -34,6 +37,44 @@ async function sendText(chatId, text) {
+   await telegram("sendMessage", { chat_id: chatId, text });
+ }
+ 
++async function pendingCaptchaRequest() {
++  const request = await readJson(captchaRequestPath, null);
++  if (!request?.id) return null;
++  if (request.expiresAt && Date.parse(request.expiresAt) < Date.now()) return null;
++  return request;
++}
++
++async function saveCaptchaAnswer(request, code) {
++  await fs.mkdir(path.dirname(captchaAnswerPath), { recursive: true });
++  const temporary = `${captchaAnswerPath}.${process.pid}.tmp`;
++  await fs.writeFile(
++    temporary,
++    JSON.stringify({ id: request.id, code, answeredAt: new Date().toISOString() }, null, 2),
++    { mode: 0o600 },
++  );
++  await fs.rename(temporary, captchaAnswerPath);
++}
++
++function triggerAutoLogin() {
++  if (loginProcess && loginProcess.exitCode == null) {
++    return "🟡 Đang có một lần đăng nhập chạy dở, chờ chút.";
++  }
++  const child = spawn(process.execPath, [path.join(projectDir, "src", "iuh-login.js")], {
++    cwd: projectDir,
++    windowsHide: true,
++    stdio: ["ignore", "ignore", "ignore"],
++  });
++  loginProcess = child;
++  child.once("exit", (code) => {
++    if (loginProcess === child) loginProcess = null;
++    if (code === 0) {
++      sendText(config.telegramChatId, "✅ Đăng nhập tự động thành công. Bộ theo dõi tiếp tục chạy.")
++        .catch(console.error);
++    }
++  });
++  return "🔄 Đang đăng nhập IUH tự động. Nếu cần CAPTCHA, bot sẽ gửi ảnh cho bạn ngay.";
++}
++
+ function triggerLogin() {
+   if (loginProcess && loginProcess.exitCode == null) {
+     return "🟡 Cửa sổ đăng nhập IUH đang mở trên máy. Hãy hoàn tất đăng nhập và CAPTCHA trong Chrome.";
+@@ -72,10 +113,19 @@ function publicHelp() {
+ 
+ async function replyFor(message) {
+   const { text, chat, from = {} } = message;
+-  const command = text.trim().split(/\s/u)[0].split("@")[0].toLowerCase();
++  const trimmed = text.trim();
++  const command = trimmed.split(/\s/u)[0].split("@")[0].toLowerCase();
+   const chatId = String(chat.id);
+   const isAdmin = chatId === String(config.telegramChatId);
+ 
++  if (isAdmin && CAPTCHA_ANSWER.test(trimmed)) {
++    const request = await pendingCaptchaRequest();
++    if (request) {
++      await saveCaptchaAnswer(request, trimmed.toLowerCase());
++      return "🔓 Đã nhận CAPTCHA, đang đăng nhập IUH...";
++    }
++  }
++
+   if (command === "/start") {
+     await subscribe(config.subscriberStatePath, {
+       chatId,
+@@ -156,7 +206,7 @@ async function replyFor(message) {
+   }
+   if (command === "/dangnhap" || command === "/login") {
+     if (!isAdmin) return "⛔ Lệnh /dangnhap chỉ dành cho chủ bot.";
+-    return triggerLogin();
++    return /auto/iu.test(trimmed) ? triggerAutoLogin() : triggerLogin();
+   }
+   if (command === "/subscribers") {
+     if (!isAdmin) return "⛔ Lệnh này chỉ dành cho chủ bot.";
+@@ -220,7 +270,7 @@ async function main() {
+         { command: "start", description: "Đăng ký và xem hướng dẫn" },
+         { command: "status", description: "Kiểm tra trạng thái theo dõi" },
+         { command: "events", description: "Xem hoạt động gần nhất" },
+-        { command: "dangnhap", description: "Mở Chrome đăng nhập lại IUH" },
++        { command: "dangnhap", description: "Đăng nhập lại IUH (mở Chrome)" },
+         { command: "subscribers", description: "Xem số người đăng ký" },
+         { command: "help", description: "Xem hướng dẫn sử dụng" },
+       ],
+diff --git a/test/iuh-login.test.js b/test/iuh-login.test.js
+new file mode 100644
+index 0000000..152fccf
+--- /dev/null
++++ b/test/iuh-login.test.js
+@@ -0,0 +1,174 @@
++import assert from "node:assert/strict";
++import fs from "node:fs/promises";
++import os from "node:os";
++import path from "node:path";
++import http from "node:http";
++import test, { after, before } from "node:test";
++
++// Ảnh JPEG 1x1 hợp lệ, đủ để kiểm tra luồng tải CAPTCHA.
++const IMAGE = Buffer.from(
++  "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a" +
++  "HBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDs0NDT/wAALCAABAAEBAREA/8QAFAABAQAAAAAA" +
++  "AAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/a" +
++  "AAwDAQACEQMRAD8AmwA/9k=",
++  "base64",
++);
++
++const CORRECT_CODE = "abc12";
++const TARGET_PATH = "/doanvien.html@211@Tra-cuu";
++
++let server;
++let port;
++let runtimeDir;
++let module;
++let mode = "ok";
++let expectedPassword = "mat-khau-dung";
++
++function loginPage(csrf, message = "") {
++  return `<html><body>
++    ${message ? `<div class="alert">${message}</div>` : ""}
++    <form method="post" action="login.html" name="frmLogin">
++      <input type="hidden" name="csrf" value="${csrf}" />
++      <input type="text" name="mssv" />
++      <input type="password" name="password" />
++      <input type="text" name="security_code" />
++      <button type="submit" name="btLogin"></button>
++    </form></body></html>`;
++}
++
++before(async () => {
++  const sessions = new Map();
++  server = http.createServer(async (request, response) => {
++    const url = new URL(request.url, "http://127.0.0.1");
++    const cookieSid = /PHPSESSID=([^;]+)/u.exec(request.headers.cookie || "")?.[1];
++    const sid = cookieSid || `s${sessions.size + 1}`;
++
++    if (url.pathname === "/login.html" && request.method === "GET") {
++      sessions.set(sid, { csrf: `csrf-${sid}`, loggedIn: sessions.get(sid)?.loggedIn || false });
++      response.writeHead(200, {
++        "content-type": "text/html; charset=utf-8",
++        "set-cookie": `PHPSESSID=${sid}; path=/; HttpOnly`,
++      });
++      response.end(loginPage(sessions.get(sid).csrf));
++      return;
++    }
++
++    if (url.pathname === "/captcha/captcha.php") {
++      response.writeHead(200, { "content-type": "image/jpeg" });
++      response.end(IMAGE);
++      return;
++    }
++
++    if (url.pathname === "/login.html" && request.method === "POST") {
++      const chunks = [];
++      for await (const chunk of request) chunks.push(chunk);
++      const form = new URLSearchParams(Buffer.concat(chunks).toString());
++      const session = sessions.get(sid) || { csrf: `csrf-${sid}`, loggedIn: false };
++      let message = "";
++      if (mode === "locked") message = "Bạn đã đăng nhập sai quá nhiều lần. Vui lòng thử lại sau 15 phút.";
++      else if (form.get("security_code") !== CORRECT_CODE) message = "Mã xác nhận không đúng";
++      else if (form.get("password") !== expectedPassword) message = "MSSV hoặc mật khẩu không đúng";
++      else if (form.get("csrf") !== session.csrf) message = "Phiên làm việc đã hết hạn";
++      else session.loggedIn = true;
++
++      sessions.set(sid, session);
++      response.writeHead(200, {
++        "content-type": "text/html; charset=utf-8",
++        "set-cookie": `PHPSESSID=${sid}; path=/; HttpOnly`,
++      });
++      response.end(loginPage(session.csrf, message));
++      return;
++    }
++
++    if (url.pathname === TARGET_PATH) {
++      const loggedIn = Boolean(sessions.get(sid)?.loggedIn);
++      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
++      response.end(loggedIn
++        ? '<html><body><table class="tblDoanvien"><tr><th>x</th></tr></table></body></html>'
++        : "<html><body>Vui lòng đăng nhập</body></html>");
++      return;
++    }
++
++    response.writeHead(404);
++    response.end("not found");
++  });
++
++  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
++  port = server.address().port;
++
++  runtimeDir = await fs.mkdtemp(path.join(os.tmpdir(), "iuh-login-test-"));
++  process.env.IUH_URL = `http://127.0.0.1:${port}${TARGET_PATH}`;
++  process.env.IUH_MSSV = "12345678";
++  process.env.IUH_PASSWORD = "mat-khau-dung";
++  process.env.IUH_AUTH_STATE = path.join(runtimeDir, "session.json");
++  process.env.LOGIN_STATE_FILE = path.join(runtimeDir, "login-state.json");
++  process.env.CAPTCHA_PROVIDER = "telegram";
++  process.env.LOGIN_MAX_ATTEMPTS = "1";
++  module = await import("../src/iuh-login.js");
++});
++
++after(async () => {
++  await new Promise((resolve) => server.close(resolve));
++});
++
++async function resetFiles() {
++  mode = "ok";
++  expectedPassword = "mat-khau-dung";
++  await fs.rm(path.join(runtimeDir, "session.json"), { force: true });
++  await fs.rm(path.join(runtimeDir, "login-state.json"), { force: true });
++}
++
++test("ghi được storageState khi CAPTCHA đúng", async () => {
++  await resetFiles();
++  const result = await module.autoLoginOnce({ solver: async () => CORRECT_CODE });
++  assert.equal(result.ok, true);
++  const state = JSON.parse(await fs.readFile(path.join(runtimeDir, "session.json"), "utf8"));
++  assert.ok(Array.isArray(state.cookies));
++  assert.ok(state.cookies.some((cookie) => cookie.name === "PHPSESSID"));
++  assert.ok(state.cookies[0].domain.includes("iuh"));
++});
++
++test("CAPTCHA sai thì không ghi phiên và báo CAPTCHA_WRONG", async () => {
++  await resetFiles();
++  await assert.rejects(
++    module.autoLoginOnce({ solver: async () => "zzzzz" }),
++    (error) => error.code === "CAPTCHA_WRONG",
++  );
++  await assert.rejects(fs.access(path.join(runtimeDir, "session.json")));
++});
++
++test("phát hiện khóa 15 phút và ghi mốc thời gian", async () => {
++  await resetFiles();
++  mode = "locked";
++  await assert.rejects(
++    module.autoLoginOnce({ solver: async () => CORRECT_CODE }),
++    (error) => error.code === "LOCKED" && Date.parse(error.lockedUntil) > Date.now(),
++  );
++  const state = JSON.parse(await fs.readFile(path.join(runtimeDir, "login-state.json"), "utf8"));
++  assert.ok(Date.parse(state.lockedUntil) > Date.now());
++});
++
++test("đang trong thời gian khóa thì không gọi tới server", async () => {
++  let solves = 0;
++  await assert.rejects(
++    module.autoLoginOnce({ solver: async () => { solves += 1; return CORRECT_CODE; } }),
++    (error) => error.code === "LOCKED",
++  );
++  assert.equal(solves, 0);
++});
++
++test("mật khẩu sai thì dừng ngay, không thử lại", async () => {
++  await resetFiles();
++  expectedPassword = "mat-khau-khac";
++  let solves = 0;
++  await assert.rejects(
++    module.autoLoginOnce({
++      solver: async () => {
++        solves += 1;
++        return CORRECT_CODE;
++      },
++    }),
++    (error) => error.code === "BAD_CREDENTIALS",
++  );
++  assert.equal(solves, 1);
++});

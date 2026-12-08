@@ -3,6 +3,7 @@ import path from "node:path";
 import { launchChrome, readEvents } from "./browser.js";
 import { config } from "./config.js";
 import { formatNotification, normalizeEvent } from "./core.js";
+import { autoLoginOnce } from "./iuh-login.js";
 import { createNotifier } from "./notifier.js";
 import { acquireProcessLock, readJson, writeJson } from "./storage.js";
 import { applyObservation } from "./watcher-state.js";
@@ -57,6 +58,7 @@ async function main() {
   let blockedSignature;
   let stopping = false;
   let failures = 0;
+  let waitMs = config.pollIntervalMs;
   process.once("SIGINT", () => { stopping = true; });
   process.once("SIGTERM", () => { stopping = true; });
   console.log(`Theo dõi IUH mỗi ${config.pollIntervalMs / 1000}s, tự tải lại phiên khi đăng nhập lại.`);
@@ -64,7 +66,7 @@ async function main() {
     do {
       let state = await loadState();
       await drainNotifications(state);
-      let waitMs = config.pollIntervalMs;
+      waitMs = config.pollIntervalMs;
       try {
         const signature = await authSignature();
         if (!signature || signature === blockedSignature) {
@@ -102,28 +104,60 @@ async function main() {
         console.log(`[${new Date().toISOString()}] ${events.length} hoạt động, đã lưu phiên và trạng thái.`);
       } catch (error) {
         const authRequired = error.code === "AUTH_REQUIRED";
-        if (authRequired) {
-          error.message = (await authSignature())
-            ? "Phiên IUH hết hạn. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập lại."
-            : "Chưa có phiên IUH. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập một lần.";
-        }
-        state = await loadState();
-        state.lastError = `${error.code || error.name}:${error.message}`;
-        state.attemptedAt = new Date().toISOString();
-        state.authStatus = authRequired ? "required" : "error";
-        if (authRequired) blockedSignature = loadedSignature || null;
-        await saveState(state);
-        if (state.lastAlertedError !== state.lastError) {
+        let recoveredByLogin = false;
+
+        if (authRequired && config.autoLogin && !stopping) {
           try {
-            await notifier.sendAdmin(`⚠️ Bot IUH cần chú ý\n\n${error.message}`);
-            state.lastAlertedError = state.lastError;
-            await saveState(state);
-          } catch (notifyError) { console.error(notifyError.message); }
+            console.log(`[${new Date().toISOString()}] Phiên IUH hết hạn, đang thử đăng nhập tự động...`);
+            const result = await autoLoginOnce();
+            console.log(`[${new Date().toISOString()}] Đăng nhập tự động thành công sau ${result.attempts} lần thử.`);
+            blockedSignature = null;
+            loadedSignature = null;
+            failures = 0;
+            waitMs = 0;
+            recoveredByLogin = true;
+          } catch (loginError) {
+            error.loginError = loginError;
+            console.error(`[${new Date().toISOString()}] Đăng nhập tự động thất bại: ${loginError.message}`);
+            if (loginError.code === "LOCKED" && loginError.lockedUntil) {
+              const remaining = Date.parse(loginError.lockedUntil) - Date.now();
+              waitMs = Math.max(config.pollIntervalMs, Math.min(remaining + 60_000, 60 * 60_000));
+            } else {
+              // Thất bại vì lý do khác (hết giờ nhập CAPTCHA, mạng...) thì chờ 10 phút mới thử lại,
+              // tránh gửi ảnh CAPTCHA liên tục và tránh dồn dập vào server IUH.
+              waitMs = Math.max(waitMs, 10 * 60_000);
+            }
+          }
         }
-        console.error(`[${new Date().toISOString()}] ${error.message}`);
-        if (!authRequired) failures += 1;
-        waitMs = authRequired ? config.pollIntervalMs : Math.min(300_000, config.pollIntervalMs * 2 ** Math.min(failures, 4));
-        if (once) process.exitCode = authRequired ? 2 : 1;
+
+        if (!recoveredByLogin) {
+          if (authRequired) {
+            error.message = error.loginError
+              ? `${error.loginError.message}\nGửi /dangnhap nếu muốn đăng nhập thủ công bằng Chrome.`
+              : (await authSignature())
+                ? "Phiên IUH hết hạn. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập lại."
+                : "Chưa có phiên IUH. Gửi /dangnhap trên Telegram để mở Chrome và đăng nhập một lần.";
+          }
+          state = await loadState();
+          state.lastError = `${error.code || error.name}:${error.message}`;
+          state.attemptedAt = new Date().toISOString();
+          state.authStatus = authRequired ? "required" : "error";
+          if (authRequired) blockedSignature = loadedSignature || null;
+          await saveState(state);
+          if (state.lastAlertedError !== state.lastError) {
+            try {
+              await notifier.sendAdmin(`⚠️ Bot IUH cần chú ý\n\n${error.message}`);
+              state.lastAlertedError = state.lastError;
+              await saveState(state);
+            } catch (notifyError) { console.error(notifyError.message); }
+          }
+          console.error(`[${new Date().toISOString()}] ${error.message}`);
+          if (!authRequired) failures += 1;
+          if (!authRequired) {
+            waitMs = Math.min(300_000, config.pollIntervalMs * 2 ** Math.min(failures, 4));
+          }
+          if (once) process.exitCode = authRequired ? 2 : 1;
+        }
       }
       if (once || stopping) break;
       await new Promise((resolve) => {

@@ -16,7 +16,12 @@ Bot chạy local trên Windows, mở trang **Tra cứu** IUH bằng Chrome và g
 - Hỗ trợ `/dangnhap` để mở Chrome trên máy chạy bot, nhập CAPTCHA và tự lưu phiên mới.
 - Hỗ trợ nhiều người đăng ký nhận tin; quyền đăng nhập IUH và quản lý chỉ dành cho chủ bot.
 
-Máy chạy bot phải đang bật, có mạng và đã đăng nhập Windows. IUH sử dụng CAPTCHA nên bot không thể đăng nhập hoàn toàn tự động hoặc bảo đảm phiên tồn tại vĩnh viễn.
+Máy chạy bot phải đang bật, có mạng và đã đăng nhập Windows.
+
+Bot **tự đăng nhập lại** khi phiên IUH hết hạn — xem [docs/DANG_NHAP_TU_DONG.md](docs/DANG_NHAP_TU_DONG.md).
+Có hai cách giải CAPTCHA: nhờ chủ bot đọc hộ qua Telegram (miễn phí, chính xác 100%) hoặc dùng
+API trả phí `2captcha` (tự động hoàn toàn). Lưu ý: IUH khóa đăng nhập **15 phút** sau vài lần sai,
+kể cả sai CAPTCHA, nên bot chỉ thử tối đa 2 lần mỗi lượt và tự dừng khi bị khóa.
 
 ## Cài trên máy Windows mới
 
@@ -45,6 +50,7 @@ Các lệnh Telegram:
 - `/stop`: hủy nhận thông báo.
 - `/help`: hướng dẫn nhanh.
 - `/dangnhap`: chỉ chủ bot; mở Chrome để đăng nhập hoặc làm mới phiên IUH.
+- `/dangnhap auto`: chỉ chủ bot; chạy đăng nhập tự động ngay (không mở Chrome).
 - `/subscribers`: chỉ chủ bot; xem số người đăng ký.
 
 Nhấn nút **Menu** hoặc nhập dấu `/` trong ô chat để Telegram hiển thị danh sách lệnh trên. Bot tự đăng ký lại menu này mỗi lần khởi động.
@@ -52,6 +58,26 @@ Nhấn nút **Menu** hoặc nhập dấu `/` trong ô chat để Telegram hiển
 Log cục bộ nằm tại `data/local-service.log`, `data/watcher.log` và `data/telegram-bot.log`. Không chạy thêm `npm start` hoặc `npm run bot` riêng khi chế độ local đã bật.
 
 Nếu chỉ muốn chạy chung bằng terminal, dùng `npm run local`. Các hướng dẫn lệnh riêng bên dưới dùng cho kiểm tra hoặc vận hành thủ công.
+
+## Đăng nhập tự động
+
+Thêm vào `.env`:
+
+```ini
+IUH_MSSV=12345678
+IUH_PASSWORD=mat-khau-cua-ban
+AUTO_LOGIN=true
+CAPTCHA_PROVIDER=telegram     # hoac 2captcha
+POLL_INTERVAL_SECONDS=900     # kiem tra moi 15 phut
+```
+
+Chạy thử một lần: `npm run login:auto`.
+
+- `CAPTCHA_PROVIDER=telegram`: bot gửi ảnh CAPTCHA sang Telegram, bạn nhắn lại 5 ký tự là xong.
+  Cần tiến trình trả lời Telegram đang chạy (Bật bot.cmd hoặc `npm run local`).
+- `CAPTCHA_PROVIDER=2captcha`: điền `CAPTCHA_API_KEY`, bot tự giải, không cần bạn làm gì.
+
+Chi tiết, bảng mã lỗi và cách xử lý sự cố: [docs/DANG_NHAP_TU_DONG.md](docs/DANG_NHAP_TU_DONG.md).
 
 ## 1. Cài đặt
 
