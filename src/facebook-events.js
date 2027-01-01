@@ -8,6 +8,11 @@ export const IUH_FACEBOOK_PAGES = [
   { name: "Đoàn - Hội Khoa Công nghệ Điện IUH (FEET)", url: "https://www.facebook.com/FEET.IUH" },
   { name: "Khoa Cơ Khí IUH - ĐH Công Nghiệp TP.HCM", url: "https://www.facebook.com/khoacokhi.iuh" },
   { name: "Đoàn - Hội Khoa Công Nghệ Cơ Khí - IUH", url: "https://www.facebook.com/doankhoacokhi.iuh" },
+  { name: "Hội Sinh viên IUH", url: "https://www.facebook.com/hoisinhvienIUH" },
+  { name: "Khoa Công nghệ Điện tử IUH", url: "https://www.facebook.com/khoacongnghedientuiuh" },
+  { name: "Đoàn Thanh niên - Hội Sinh viên Khoa Công nghệ Thông tin IUH", url: "https://www.facebook.com/doanhoikhoacntt.iuh" },
+  { name: "Đoàn - Hội Khoa Khoa học Sức khoẻ FHS - IUH", url: "https://www.facebook.com/DoanHoiKhoaKhoahocSuckhoeFHS" },
+  { name: "Đoàn - Hội Khoa Công nghệ Hóa học IUH", url: "https://www.facebook.com/fceiuh" },
 ];
 
 const KEYWORDS = [
