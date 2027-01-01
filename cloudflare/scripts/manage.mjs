@@ -84,7 +84,7 @@ try{
     }
     console.log(JSON.stringify({restored,unavailable}));
   }else if(action==='deploy'){
-    await guard();const output=await wrangler(['deploy']);
+    await guard();const output=await wrangler(['deploy','--keep-vars']);
     console.log(JSON.stringify({deployed:true,url:base,version:output.match(/Current Version ID:\s*([a-f0-9-]+)/)?.[1]}));
   }else if(action==='vercel-relay-enable'){
     await guard();
@@ -146,7 +146,9 @@ try{
     const recipients=[...new Set([s.OWNER_CHAT_ID,...subscribers.map(x=>String(x.chatId))])];const outbox=[];
     for(const n of state.pendingNotifications||[])for(const chat of recipients)if(!(n.deliveredTo||[]).map(String).includes(chat))outbox.push({id:`import:${n.key}:${chat}`,chat,text:formatNotification(n,'https://doantn.iuh.edu.vn/doanvien.html@211@Tra-cuu').slice(0,4000)});
     console.log(JSON.stringify(await remote('/admin/import','POST',{cookie,state,subscribers,offset,outbox})));
-  }else if(action==='session-health')console.log(JSON.stringify(await remote('/admin/session-health')));
+  }else if(action==='facebook-status')console.log(JSON.stringify(await remote('/admin/facebook/status')));
+  else if(action==='facebook-check')console.log(JSON.stringify(await remote('/admin/facebook/check','POST')));
+  else if(action==='session-health')console.log(JSON.stringify(await remote('/admin/session-health')));
   else if(action==='session-probe-start')console.log(JSON.stringify(await remote('/admin/session-probe/start','POST')));
   else if(action==='session-probe-stop')console.log(JSON.stringify(await remote('/admin/session-probe/stop','POST')));
   else if(action==='session-probe-status')console.log(JSON.stringify(await remote('/admin/session-probe')));

@@ -1,5 +1,7 @@
 # Bot IUH trên Cloudflare Workers Free
 
+Cập nhật 01/01/2027: đã nối luồng quét **32 nguồn Facebook** (26 fanpage và 6 nhóm trong `src/facebook-events.js`, luân phiên 1 nguồn/phút) vào Cron, giữ bot Telegram và dữ liệu hiện có. Xem [cách vận hành và danh sách nguồn Facebook](FACEBOOK_SCAN.md).
+
 Cập nhật 08/12/2026: đã sửa CAPTCHA theo form IUH mới và triển khai; xem [biên bản sửa đăng nhập](LOGIN_FIX_2026-12-08.md). Chủ bot đã đăng nhập lại thành công; Worker đọc bảng qua phiên mới trả ready, không lỗi.
 
 Bản cloud riêng, không sửa mã chạy local trong `src/`. Dùng Workers + một D1 + một Cron mỗi phút. Không dùng Chrome/Playwright trên cloud, Browser Run, R2, AI, Queues, Durable Objects, Tail Workers hoặc gói Paid. Chỉ đọc sự kiện, không tự đăng ký hoạt động.

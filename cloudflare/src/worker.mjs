@@ -8,6 +8,15 @@ import {profileOf,subscriberText} from './profiles.mjs';
 import {approvedGroups,groupCommand,groupList,groupId,disableGroup,cleanMembershipNotice,isMembershipNotice} from './groups.mjs';
 import {newSessionProbe,endSessionProbe,publicSessionProbe,keepSessionAlive} from './session-probe.mjs';
 import {inspectSession,sessionHealth,publicSessionHealth,RECOVERY_MS,RECOVERY_GAP_MS} from './session-health.mjs';
+import {pollFacebook,facebookStatus,auditFacebookSource} from './facebook.mjs';
+import {saveFacebookSession,deleteFacebookSession,createFacebookPair,syncFacebookSession} from './facebook-session.mjs';
+
+export async function scheduledPoll(env){
+  // A missing IUH session must not stop the public Facebook source or durable deliveries.
+  try{await poll(env,{deliver:false});}finally{
+    try{await pollFacebook(env,{deliver:false});}finally{await drain(env);}
+  }
+}
 
 export async function poll(env,{force=false,deliver=true,onError=()=>{},now=Date.now()}={}){
   if(env.FREE_ONLY!=='true')return {disabled:true};
@@ -129,6 +138,13 @@ export async function command(env,update,origin){
     text=`📋 Trạng thái bot IUH\nTheo dõi: ${await get(env,'active',false)?'bật (mỗi phút)':'tạm dừng'}\nPhiên IUH: ${session?'đã lưu (lần kiểm tra gần nhất bên dưới)':'cần chủ bot /dangnhap'}\nKiểm tra thành công: ${state.checkedAt||'chưa có'}\nSự kiện: ${Object.keys(state.events||{}).length}\nQuota lệnh hôm nay: ${quota.commands}/${owner?LIMITS.ownerCommand:LIMITS.userCommands}${owner?`; /dangnhap: ${quota.logins}/${LIMITS.ownerLogin}`:''}\nĐặt lại 07:00 giờ Việt Nam. Thông báo tự động không trừ quota lệnh.\n${queue?`Hàng đợi: ${queue.n}; cần kiểm tra thủ công: ${queue.failed||0}\n`:''}${state.lastError||''}`;
   }else if(cmd==='/events'){
     const state=await get(env,'state',{});text=Object.values(state.events||{}).slice(0,3).map(e=>formatEvent(e)).join('\n\n')||'Chưa có dữ liệu sự kiện.';
+  }else if(cmd==='/facebook'){
+    const status=await facebookStatus(env);
+    const ready=status.pages.filter(page=>page.outcome==='ready').length;
+    const checked=status.pages.filter(page=>page.checkedAt).length;
+    text=`📘 Facebook IUH: ${status.pages.length} trang; đã kiểm tra ${checked}, đọc được dữ liệu ${ready}.\nQuét luân phiên 1 trang/phút; mỗi trang khoảng ${status.intervalMinutes} phút, giãn lịch khi nguồn lỗi.\nTrang chưa trả bài công khai không được coi là đã đọc thành công.`;
+    const labels={ready:'đọc được dữ liệu',not_checked:'chưa kiểm tra',no_public_posts:'chưa nhận được dữ liệu bài viết',login_required:'Facebook yêu cầu đăng nhập',browser_required:'Facebook yêu cầu trình duyệt',redirect_blocked:'chuyển hướng không được hỗ trợ',rate_limited:'Facebook giới hạn lượt đọc',http_error:'nguồn trả lỗi',fetch_error:'chưa kết nối được',response_too_large:'dữ liệu vượt giới hạn đọc',unsupported_content:'nguồn chưa trả trang HTML'};
+    if(owner)text+='\n'+status.pages.map(page=>`${page.name}: ${labels[page.outcome]||'chưa đọc được dữ liệu'}; ${page.postCount} bài phù hợp`).join('\n');
   }else if(owner&&(cmd==='/dangnhap'||cmd==='/login')){
     // Verify with IUH, not merely the presence of a saved cookie. Unknown errors
     // must not invalidate a session or trigger an unnecessary login.
@@ -137,7 +153,7 @@ export async function command(env,update,origin){
     else if(checked.auth==='expired'&&!await get(env,'session'))text='🔐 Chưa đăng nhập hoặc phiên đã hết hạn. Liên kết riêng hết hạn sau 10 phút, dùng một lần. Tự nhập mật khẩu/CAPTCHA tại đây; không gửi mật khẩu qua Telegram.\n'+await createTicket(env,origin);
     else text='⚠️ Chưa xác minh được phiên IUH (đang kiểm tra hoặc dịch vụ tạm lỗi). Chưa tạo liên kết đăng nhập để tránh đăng nhập lại không cần thiết. Hãy thử /dangnhap sau ít nhất 30 giây.';
   }else if(owner&&(cmd==='/pause'||cmd==='/resume')){
-    await put(env,'active',cmd==='/resume').run();text=cmd==='/resume'?'Đã bật theo dõi mỗi phút.':'Đã tạm dừng kiểm tra IUH. Webhook vẫn nhận lệnh; gửi /resume để bật lại.';
+    await put(env,'active',cmd==='/resume').run();text=cmd==='/resume'?'Đã bật theo dõi IUH mỗi phút và quét Facebook luân phiên.':'Đã tạm dừng quét IUH và Facebook. Webhook vẫn nhận lệnh; gửi /resume để bật lại.';
   }else if(owner&&cmd==='/nhom'){
     text=groupList(await get(env,'groups',{}));
   }else if(owner&&cmd==='/tatnhom'){
@@ -153,12 +169,16 @@ export async function command(env,update,origin){
 }
 
 export default {
-  async scheduled(event,env,ctx){ctx.waitUntil(poll(env));},
+  async scheduled(event,env,ctx){ctx.waitUntil(scheduledPoll(env));},
   async fetch(request,env){
     const url=new URL(request.url);
     if(url.pathname==='/health')return json({service:'iuh-drl-cloud',intervalSeconds:60,freeOnlyConfiguration:env.FREE_ONLY==='true'});
     if(env.FREE_ONLY!=='true'||!env.DB||!env.SESSION_KEY||!env.TELEGRAM_TOKEN||!env.OWNER_CHAT_ID||!env.WEBHOOK_SECRET)return json({error:'Service not configured'},503);
     try{
+      if(url.pathname==='/facebook/session-sync'&&request.method==='POST'){
+        const token=request.headers.get('authorization')?.replace(/^Bearer /u,'');
+        const result=await syncFacebookSession(env,token,await readJson(request,12000));return json(result,result.status||200);
+      }
       if(url.pathname==='/telegram'&&request.method==='POST'){
         if(request.headers.get('x-telegram-bot-api-secret-token')!==env.WEBHOOK_SECRET)return json({error:'Unauthorized'},401);
         await command(env,await readJson(request),url.origin);return json({ok:true});
@@ -166,6 +186,18 @@ export default {
       if(url.pathname==='/login'||url.pathname.startsWith('/auth/'))return await handleAuth(request,env);
       if(url.pathname.startsWith('/admin/')){
         if(!env.ADMIN_SECRET||request.headers.get('authorization')!==`Bearer ${env.ADMIN_SECRET}`)return json({error:'Unauthorized'},401);
+        if(url.pathname==='/admin/facebook/pair'&&request.method==='POST'){
+          const input=await readJson(request);const result=await createFacebookPair(env,input.accountId);return json(result,result.status||200);
+        }
+        if(url.pathname==='/admin/facebook/session'&&request.method==='POST'){
+          const result=await saveFacebookSession(env,await readJson(request,12000));return json(result,result.status||200);
+        }
+        if(url.pathname==='/admin/facebook/session'&&request.method==='DELETE')return json(await deleteFacebookSession(env));
+        if(url.pathname==='/admin/facebook/status'&&request.method==='GET')return json(await facebookStatus(env));
+        if(url.pathname==='/admin/facebook/audit'&&request.method==='POST'){
+          const input=await readJson(request);const result=await auditFacebookSource(env,input.index);return json(result,result.status||200);
+        }
+        if(url.pathname==='/admin/facebook/check'&&request.method==='POST')return json(await pollFacebook(env,{force:true}));
         if(url.pathname==='/admin/session-probe'&&request.method==='GET')return json({probe:publicSessionProbe(await get(env,'sessionProbe'))});
         if(url.pathname==='/admin/session-health'&&request.method==='GET'){
           const recovery=await get(env,'sessionRecovery');
@@ -199,7 +231,7 @@ export default {
         }
         if(url.pathname==='/admin/status'){
           const state=await get(env,'state',{});const queue=await sql(env,'SELECT count(*) AS n FROM outbox').first();
-          return json({active:await get(env,'active',false),hasSession:Boolean(await get(env,'session')),checkedAt:state.checkedAt,lastError:state.lastError,eventCount:Object.keys(state.events||{}).length,queue:queue.n,groupCount:approvedGroups(await get(env,'groups',{})).length,features:{loginSessionCheck:true,subscriberNames:true,neutralNotifications:true,groupNotifications:true,membershipCleanup:true,groupEveryonePrefix:false},quotaPolicy:QUOTA_POLICY,budgets:(await sql(env,'SELECT kind,day,n FROM budget').all()).results});
+          return json({active:await get(env,'active',false),hasSession:Boolean(await get(env,'session')),checkedAt:state.checkedAt,lastError:state.lastError,eventCount:Object.keys(state.events||{}).length,queue:queue.n,groupCount:approvedGroups(await get(env,'groups',{})).length,facebook:await facebookStatus(env),features:{facebookPolling:true,loginSessionCheck:true,subscriberNames:true,neutralNotifications:true,groupNotifications:true,membershipCleanup:true,groupEveryonePrefix:false},quotaPolicy:QUOTA_POLICY,budgets:(await sql(env,'SELECT kind,day,n FROM budget').all()).results});
         }
         if(url.pathname==='/admin/activate'&&request.method==='POST'){await put(env,'active',true).run();return json({ok:true});}
         if(url.pathname==='/admin/pause'&&request.method==='POST'){await put(env,'active',false).run();return json({ok:true});}

@@ -1,0 +1,16 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),project=path.dirname(root);
+const accountId=process.argv[2];
+if(!/^\d{1,30}$/u.test(accountId||''))throw Error('Truyền ID tài khoản Facebook đã chọn.');
+const secrets=JSON.parse(await fs.readFile(path.join(root,'.private/cloud-secrets.json'),'utf8'));
+const worker='https://iuh-drl-cloud.iuh-cloudflare-probe.workers.dev';
+const response=await fetch(worker+'/admin/facebook/pair',{method:'POST',headers:{authorization:`Bearer ${secrets.ADMIN_SECRET}`,'content-type':'application/json'},body:JSON.stringify({accountId}),redirect:'error',signal:AbortSignal.timeout(15000)});
+const pair=await response.json();if(!response.ok||!pair.token)throw Error('Chưa tạo được quyền đồng bộ.');
+const destination=path.join(root,'.private/facebook-sync-extension');
+await fs.mkdir(destination,{recursive:true});
+for(const name of ['manifest.json','popup.html','popup.js'])await fs.copyFile(path.join(project,'facebook-session-extension',name),path.join(destination,name));
+await fs.copyFile(path.join(project,'src/facebook-session.js'),path.join(destination,'facebook-session.js'));
+await fs.writeFile(path.join(destination,'config.json'),JSON.stringify({worker,accountId,token:pair.token,expires:pair.expires}),{mode:0o600});
+console.log(JSON.stringify({extensionFolder:destination,expires:new Date(pair.expires).toISOString(),accountHint:pair.accountHint,tokenPrinted:false}));
