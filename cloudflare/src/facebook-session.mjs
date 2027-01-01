@@ -10,6 +10,7 @@ export async function saveFacebookSession(env,input,now=Date.now()){
   const metadata={savedAt:new Date(now).toISOString(),expires:input.expires,accountHint:'…'+account.slice(-4),verified:false};
   const encrypted=await seal({purpose:'facebook-session',expires:input.expires,cookie},env.SESSION_KEY);
   await env.DB.batch([put(env,'facebookSession',encrypted),put(env,'facebookSessionStatus',metadata),
+    put(env,'facebookPace',{nextAt:0,lastAt:now,guardUntil:0,guardReason:null,guardStrikes:0,alertedAt:null}),
     // Retry sources after a newly selected account is supplied; never reset seen IDs.
     sql(env,"UPDATE kv SET value=json_set(value,'$.nextAt',0,'$.failures',0) WHERE key LIKE 'facebook:%'")]);
   return {stored:true,...metadata};

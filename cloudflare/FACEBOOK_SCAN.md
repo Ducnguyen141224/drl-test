@@ -1,6 +1,11 @@
 # Quét Facebook tự động
 
-Worker quét 28 trang và 6 nhóm trong `src/facebook-events.js`, dùng Cron hiện có mỗi phút. Mỗi lượt chỉ lấy một nguồn; một nguồn được đọc lại sau tối thiểu 34 phút. Chu kỳ tự tăng theo số nguồn. Các nguồn lỗi được giãn lịch đến tối đa 6 giờ. Luồng này chạy độc lập với phiên đăng nhập IUH.
+Worker quét 28 trang và 6 nhóm (34 nguồn) trong `src/facebook-events.js`, dùng Cron hiện có mỗi phút nhưng áp dụng **nhịp quét Mức 3 (`fast_guarded`)** để giảm >70% request mang cookie lên Facebook:
+- Nhịp quét tổng: 1 nguồn mỗi **2–3 phút** (jitter ngẫu nhiên `0–60 giây`).
+- Nghỉ đêm: **00:00–06:00 giờ Việt Nam** (Cron tự bỏ qua, không chạm mạng; `force: true` của admin vẫn dùng được khi cần chẩn đoán).
+- 2 mức chu kỳ nguồn: **10 trang chính ưu tiên** (`doanthanhnien.iuh`, `hoisinhvienIUH`, `FEET.IUH`, `doankhoathuongmaivadulich.iuh`, `doanhoikhoacntt.iuh`, `dknn.iuh`, `doanhoikhoacongnghenhietlanh`, `doictxhiuh`, `fceiuh`, `doankhoacokhi.iuh`) **~60 phút** (+ jitter `0–5 phút`); **24 nguồn còn lại ~90 phút** (+ jitter `0–5 phút`). Nguồn lỗi / `no_public_posts` giãn lịch nhân đôi, tối đa **12 giờ**.
+- Chốt bảo vệ tài khoản (`facebookPace`): gặp `checkpoint_required` (**1 lần**) dừng 24 giờ; gặp `login_required` (**2 lần liên tiếp**) dừng 12 giờ; gặp `rate_limited` / HTTP 429 (**2 lần liên tiếp**) dừng 6 giờ; gửi đúng 1 cảnh báo riêng cho chủ bot (cooldown 6 giờ). Đồng bộ phiên mới hoặc gửi `/resume` tự mở khóa.
+- Header điều hướng Chrome Desktop chuẩn (kèm `sec-fetch-*`). Luồng quét Facebook vẫn độc lập với phiên đăng nhập IUH (`doantn.iuh.edu.vn` giữ nguyên 1 phút/lần).
 
 Đọc Facebook bằng phiên đã đồng bộ → parse JSON-LD/Relay Story → xác định hoạt động đang mời đăng ký và quyền lợi điểm rèn luyện → lấy đúng link trong bài → kiểm tra form → lịch sử D1 → hàng đợi Telegram.
 
@@ -97,7 +102,7 @@ Khoa Nhiệt lạnh có [bài Xuân Yêu Thương 2027](https://www.facebook.com
 
 ## Danh sách đầy đủ 34 nguồn đang quét (chỉ mục 0–33)
 
-Đồng bộ theo `IUH_FACEBOOK_PAGES` trong `src/facebook-events.js` (28 fanpage + 6 nhóm; mỗi phút quét 1 nguồn, tối thiểu 34 phút/nguồn). Dùng `POST /admin/facebook/audit` với `{ "index": 0..33 }` để kiểm tra từng nguồn.
+Đồng bộ theo `IUH_FACEBOOK_PAGES` trong `src/facebook-events.js` (28 fanpage + 6 nhóm; nhịp Mức 3: 1 nguồn mỗi 2–3 phút, nghỉ đêm 00:00–06:00 giờ VN, 10 trang chính ~60 phút, 24 nguồn khác ~90 phút). Dùng `POST /admin/facebook/audit` với `{ "index": 0..33 }` để kiểm tra từng nguồn.
 
 | Index | Loại | Tên nguồn | Đường dẫn |
 | ---: | --- | --- | --- |
@@ -160,3 +165,11 @@ Khoa Nhiệt lạnh có [bài Xuân Yêu Thương 2027](https://www.facebook.com
   - `index 33` (`Đội Công tác Xã hội IUH`): `ready` (`publicPosts: 1`, `not_open_registration`).
   - `index 10` (`dknn.iuh`) & `index 21` (`doanhoikhoacongnghenhietlanh`): `candidate`, tiêu đề/quyền lợi/thời gian/địa điểm trích xuất sạch; form trả `401 requires_login`.
   - `index 31` (`lchiesem.iuh`): chuyển sang `needs_form_points` kèm `eventTime`/`location` đúng; form trả `401 requires_login` nên giữ lại chưa phát. (Ghi chú nhỏ: đoạn giới thiệu dài hơn 160 ký tự ở bài này khiến tiêu đề dự phòng cắt từ câu mở đầu — sẽ tinh chỉnh thêm khi cần.)
+
+## Áp dụng nhịp quét Mức 3 & chốt bảo vệ tài khoản (01/01/2027, phiên bản `674df757-6d95-4691-a0a9-c0de4ab43a46`)
+
+- Cài đặt nhịp quét `fast_guarded`: 1 nguồn mỗi **2–3 phút** (jitter ngẫu nhiên), nghỉ đêm **00:00–06:00 giờ VN**, 10 trang chính **60–65 phút**, 24 nguồn còn lại **90–95 phút**, giãn lỗi tối đa **12 giờ**.
+- Cài đặt chốt tự dừng bảo vệ tài khoản: `checkpoint_required` (1 lần → dừng 24h), `login_required` (2 lần liên tiếp → dừng 12h), `rate_limited` / HTTP 429 (2 lần liên tiếp → dừng 6h); cảnh báo ưu tiên cao riêng cho chủ bot (chống trùng 6h); tự mở khóa khi đồng bộ phiên mới hoặc `/resume`.
+- Chuẩn hóa header điều hướng Chrome Desktop kèm đầy đủ `sec-fetch-*` (kiểm chứng thực nghiệm: UA Chrome thiếu `sec-fetch-*` bị Facebook trả HTTP `400`, bản đủ `sec-fetch-*` trả HTTP `200`). Bổ sung `httpStatus` và `redirectTarget` vào phản hồi `/admin/facebook/audit`.
+- Kiểm thử đạt: **17/17** unit test gốc, **73** kiểm tra Worker, **40** kiểm tra tích hợp Facebook (gồm header, giờ nghỉ đêm, jitter 2–3 phút, chu kỳ ưu tiên/backoff 12h và chốt bảo vệ tài khoản).
+- Audit trực tiếp sau deploy (`674df757-6d95-4691-a0a9-c0de4ab43a46`): `34` nguồn (`priorityCount: 10`), phiên `…8690` còn lưu, `pacing.guarded: false`, `nextAllowedAt` đã được Cron cập nhật; `index 1`, `index 10`, `index 33` đều trả `outcome: "ready"`, `publicPosts: 1`.

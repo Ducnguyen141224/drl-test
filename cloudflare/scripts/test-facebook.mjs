@@ -7,7 +7,8 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 await fs.mkdir(new URL('../.private/',import.meta.url),{recursive:true});
 const bundle=fileURLToPath(new URL('../.private/facebook-test-worker.mjs',import.meta.url));
 await build({entryPoints:[fileURLToPath(new URL('../test/facebook-harness.mjs',import.meta.url))],outfile:bundle,bundle:true,format:'esm',platform:'browser',target:'es2022'});
-let calls=[],delivered=[],mode='ok',version=1,checks=0,hold=false,enteredResolve,holdResolve,expectedCookie='',formMode='open',formCalls=0;
+let calls=[],lastHeaders=null,delivered=[],mode='ok',version=1,checks=0,hold=false,enteredResolve,holdResolve,expectedCookie='',formMode='open',formCalls=0;
+const daytimeNow=()=>{const now=Date.now(),h=new Date(now+7*3600000).getUTCHours();return h<6?now+(6-h)*3600000:now;};
 const invitation='[CTXH] Chiến dịch Xuân Yêu Thương 2027\nMở đăng ký tham gia chiến dịch tại Đồng Tháp.\nQuyền lợi: được cộng 3 điểm rèn luyện.\nĐăng ký: https://forms.gle/ActiveRegistration';
 const noPointsInvitation='[CTXH] Chiến dịch Xuân Yêu Thương 2027\nMở đăng ký tham gia chiến dịch tại Đồng Tháp.\nThời gian: 15/01/2027 - 17/01/2027\nĐịa điểm: Xã Hội Cư, Đồng Tháp\nĐăng ký: https://forms.gle/ActiveRegistration';
 const iuhLinkInvitation='[CTXH] Chiến dịch Xuân Yêu Thương 2027\nMở đăng ký tham gia chiến dịch tại Đồng Tháp.\nQuyền lợi: được cộng 3 điểm rèn luyện.\nĐăng ký: https://iuh.link/Xuan_Yeu_Thuong_2027/';
@@ -26,12 +27,13 @@ const mf=new Miniflare({modules:true,scriptPath:bundle,compatibilityDate:'2026-0
     const extra=formMode==='form-points'?'<div>Cộng 2 điểm rèn luyện</div>':'';
     return new Response(`<title>${title}</title><body>${extra}<form action="${url.origin+url.pathname.replace('viewform','formResponse')}" method="POST"><input name="entry.123" aria-label="MSSV"></form></body>`,{headers:{'content-type':'text/html'}});
   }
-  assert.equal(url.hostname,'www.facebook.com');assert.equal(request.headers.get('cookie')||'',expectedCookie);calls.push(url.href);
+  assert.equal(url.hostname,'www.facebook.com');assert.equal(request.headers.get('cookie')||'',expectedCookie);lastHeaders=Object.fromEntries(request.headers.entries());calls.push(url.href);
   if(hold){enteredResolve();await new Promise(resolve=>{holdResolve=resolve;});}
   if(mode==='rate')return new Response('',{status:429});
   if(mode==='redirect')return new Response('',{status:302,headers:{location:'https://example.com/private'}});
   if(mode==='canonical'&&!url.searchParams.has('locale'))return new Response('',{status:302,headers:{location:url.origin+url.pathname+'?locale=vi_VN'}});
   if(mode==='login')return new Response('',{status:302,headers:{location:'https://www.facebook.com/login/'}});
+  if(mode==='checkpoint')return new Response('',{status:302,headers:{location:'https://www.facebook.com/checkpoint/?next=1'}});
   return new Response(mode==='shell'?'<html><title>Facebook</title><form>Đăng nhập</form></html>':html(),{headers:{'content-type':'text/html'}});
 }});
 const call=async(path,body,headers={})=>mf.dispatchFetch('https://test.local'+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...headers},body:body===undefined?undefined:typeof body==='string'?body:JSON.stringify(body)});
@@ -59,11 +61,11 @@ try{
   result=await scan();assert.equal(result.queued,0);assert.equal(result.pending,1);
   await db.prepare('DELETE FROM outbox').run();result=await scan();assert.equal(result.queued,1);assert.equal(result.pending,0);check('full queue durably preserves a discovered post and commits its later fanout atomically');
   const before=calls.length;await set('active',false);assert.equal((await scan()).active,false);assert.equal(calls.length,before);check('pause stops the Facebook source before network access');
-  await set('active',true);await db.prepare("DELETE FROM kv WHERE key LIKE 'facebook:%' OR key='facebookCursor'").run();await db.prepare('DELETE FROM outbox').run();
-  result=await (await call('/scheduled',{})).json();assert.equal(result.ok,true);assert.equal((await get('facebook:sviuh')).outcome,'ready');assert.equal(await db.prepare("SELECT value FROM kv WHERE key='session'").first(),null);check('production scheduled flow scans Facebook even without any IUH session');
-  const afterScheduled=calls.length;await set('facebookCursor',0);
-  for(const page of (await (await call('/admin/facebook/status',undefined,{authorization:'Bearer fake'})).json()).pages){const parts=new URL(page.url).pathname.split('/').filter(Boolean);await set('facebook:'+(parts[0]==='groups'?'group-'+parts[1]:parts[0]),{nextAt:Date.now()+600000});}
-  assert.equal((await (await call('/scan',{})).json()).notDue,true);assert.equal(calls.length,afterScheduled);check('per-page due times suppress early scans');
+  await set('active',true);await db.prepare("DELETE FROM kv WHERE key LIKE 'facebook:%' OR key='facebookCursor' OR key='facebookPace'").run();await db.prepare('DELETE FROM outbox').run();
+  result=await (await call('/scheduled',{now:daytimeNow()})).json();assert.equal(result.ok,true);assert.equal((await get('facebook:sviuh')).outcome,'ready');assert.equal(await db.prepare("SELECT value FROM kv WHERE key='session'").first(),null);check('production scheduled flow scans Facebook even without any IUH session');
+  const afterScheduled=calls.length;await set('facebookCursor',0);await db.prepare("DELETE FROM kv WHERE key='facebookPace'").run();
+  for(const page of (await (await call('/admin/facebook/status',undefined,{authorization:'Bearer fake'})).json()).pages){const parts=new URL(page.url).pathname.split('/').filter(Boolean);await set('facebook:'+(parts[0]==='groups'?'group-'+parts[1]:parts[0]),{nextAt:daytimeNow()+600000});}
+  assert.equal((await (await call('/scan',{now:daytimeNow()})).json()).notDue,true);assert.equal(calls.length,afterScheduled);check('per-page due times suppress early scans');
   assert.equal((await call('/admin/facebook/check',{})).status,401);
   assert.equal((await call('/admin/facebook/status')).status,401);check('production scan and diagnostics require existing admin authentication');
   const parsed=await (await call('/data',{__typename:'Story',post_id:'123',comet_sections:{content:{story:{message:{text:invitation}}}},creation_time:Math.floor(Date.now()/1000),comments:[post('fake')]})).json();
@@ -83,7 +85,7 @@ try{
   hold=false;holdResolve();await firstScan;
   assert.equal(calls.length-previousCalls,1);assert.equal(parallel.filter(r=>r.busy).length,4);check('overlapping scans acquire a single D1 lease before fetching or modifying source history');
   await db.prepare('DELETE FROM outbox').run();await db.prepare("INSERT INTO outbox(id,chat,text) SELECT 'drain:'||value,'1','test' FROM json_each('[1,2,3,4,5,6,7,8]')").run();
-  const sends=delivered.length;await call('/scheduled',{});assert.equal(delivered.length-sends,6);assert.equal((await db.prepare('SELECT count(*) n FROM outbox').first()).n,2);check('combined scheduled invocation retains the shared six-message Telegram delivery cap');
+  const sends=delivered.length;await call('/scheduled',{now:daytimeNow()});assert.equal(delivered.length-sends,6);assert.equal((await db.prepare('SELECT count(*) n FROM outbox').first()).n,2);check('combined scheduled invocation retains the shared six-message Telegram delivery cap');
   await db.prepare('DELETE FROM outbox').run();await db.prepare("DELETE FROM kv WHERE key LIKE 'facebook:%'").run();version=1;mode='ok';formMode='open';await scan();
   version=2;await scan();
   const registrationRows=(await db.prepare('SELECT * FROM outbox').all()).results;
@@ -143,5 +145,82 @@ try{
   const iuhRows=(await db.prepare('SELECT text FROM outbox').all()).results;assert.ok(iuhRows.every(r=>r.text.includes('📝 Đăng ký: https://docs.google.com/forms/d/e/RealRegistration/viewform?usp=sf_link')));
   await db.prepare('DELETE FROM outbox').run();version=3;formMode='redirect-external';const iuhBad=await scan();assert.equal(iuhBad.queued,0);assert.equal(iuhBad.linkChecks[0].status,'redirect_rejected');
   check('official iuh.link shortener resolves only to an allowed Google Form and rejects external redirects');
+  // --- Mức 3: pacing, quiet hours, priority intervals, max backoff, browser headers, and session guard ---
+  const resetFb=async()=>{await db.prepare("DELETE FROM kv WHERE key LIKE 'facebook:%' OR key='facebookCursor' OR key='facebookPace'").run();await db.prepare('DELETE FROM outbox').run();mode='ok';version=1;formMode='open';};
+  await resetFb();
+  const vnAt=(h,m=0)=>Date.UTC(2027,0,2,h-7,m,0);
+  // 1. Browser headers
+  await (await call('/scan',{now:vnAt(10,0)})).json();
+  assert.match(lastHeaders['user-agent']||'',/Chrome\/131\.0\.0\.0/u);
+  assert.match(lastHeaders.accept||'',/text\/html,application\/xhtml\+xml/u);
+  assert.equal(lastHeaders['sec-fetch-mode'],'navigate');
+  assert.equal(lastHeaders['sec-fetch-dest'],'document');
+  check('Facebook requests send standard Chrome Desktop User-Agent and Accept headers');
+  // 2. Quiet hours (00:00 - 06:00 VN)
+  await resetFb();let beforeQuiet=calls.length;
+  assert.equal((await (await call('/scan',{now:vnAt(0,0)})).json()).quietHours,true);
+  assert.equal((await (await call('/scan',{now:vnAt(5,59)})).json()).quietHours,true);
+  assert.equal(calls.length,beforeQuiet);
+  assert.equal((await (await call('/scan',{force:true,now:vnAt(2,0)})).json()).outcome,'ready');
+  await resetFb();
+  assert.equal((await (await call('/scan',{now:vnAt(23,59)})).json()).outcome,'ready');
+  await resetFb();
+  assert.equal((await (await call('/scan',{now:vnAt(6,0)})).json()).outcome,'ready');
+  check('quiet hours pause automatic scans from 00:00 to 06:00 VN while admin force still runs');
+  // 3. Global pacing 2-3 minutes with jitter
+  await resetFb();const t0=vnAt(12,0);
+  assert.equal((await (await call('/scan',{now:t0})).json()).outcome,'ready');
+  const pace0=await get('facebookPace');
+  assert.ok(pace0.nextAt>=t0+120000&&pace0.nextAt<=t0+180000,JSON.stringify(pace0));
+  const beforePaced=calls.length;
+  assert.equal((await (await call('/scan',{now:t0+60000})).json()).paced,true);
+  assert.equal(calls.length,beforePaced);
+  assert.equal((await (await call('/scan',{now:t0+181000})).json()).outcome,'ready');
+  check('global pacing enforces a 2-3 minute randomized gap between Facebook requests');
+  // 4. Priority (60-65m) vs standard (90-95m) intervals & 12h max backoff
+  const stdState=await get('facebook:sviuh'),prioState=await get('facebook:doanthanhnien.iuh');
+  assert.ok(stdState.nextAt>=t0+90*60000&&stdState.nextAt<=t0+95*60000,JSON.stringify(stdState.nextAt-t0));
+  assert.ok(prioState.nextAt>=t0+181000+60*60000&&prioState.nextAt<=t0+181000+65*60000,JSON.stringify(prioState.nextAt-(t0+181000)));
+  await resetFb();mode='shell';
+  let bt=vnAt(14,0);
+  for(let k=0;k<7;k++){await db.prepare("DELETE FROM kv WHERE key='facebookPace'").run();await set('facebookCursor',0);await call('/scan',{force:true,deliver:false,now:bt});bt+=1000;}
+  const backedOff=await get('facebook:sviuh');
+  assert.equal(backedOff.nextAt-(bt-1000),12*3600000);
+  check('priority pages use 60-65m intervals, standard sources use 90-95m and errors cap at 12h backoff');
+  // 5. Session Guard auto-pause & unlock (checkpoint, 2x login_required, 2x rate_limited, session-sync, /resume)
+  await resetFb();mode='checkpoint';
+  const cpTime=vnAt(15,0);
+  const cpRes=await (await call('/scan',{deliver:false,now:cpTime})).json();
+  assert.equal(cpRes.outcome,'checkpoint_required');assert.equal(cpRes.guarded,true);assert.equal(cpRes.guardReason,'checkpoint_required');
+  const cpAlerts=(await db.prepare("SELECT chat,priority,text FROM outbox WHERE id LIKE 'fb-guard:%'").all()).results;
+  assert.equal(cpAlerts.length,1);assert.equal(cpAlerts[0].chat,'1');assert.equal(cpAlerts[0].priority,2);
+  const beforeGuard=calls.length;
+  assert.equal((await (await call('/scan',{now:cpTime+600000})).json()).guarded,true);
+  assert.equal(calls.length,beforeGuard);
+  // 2x login_required
+  await resetFb();mode='login';
+  const l1=await (await call('/scan',{deliver:false,now:vnAt(15,10)})).json();
+  assert.equal(l1.outcome,'login_required');assert.equal(l1.guarded,false);
+  const l2=await (await call('/scan',{deliver:false,now:vnAt(15,14)})).json();
+  assert.equal(l2.outcome,'login_required');assert.equal(l2.guarded,true);assert.equal(l2.guardReason,'login_required');
+  assert.equal((await get('facebookPace')).guardUntil,vnAt(15,14)+12*3600000);
+  // 2x rate_limited
+  await resetFb();mode='rate';
+  const r1=await (await call('/scan',{deliver:false,now:vnAt(16,0)})).json();
+  assert.equal(r1.outcome,'rate_limited');assert.equal(r1.guarded,false);
+  const r2=await (await call('/scan',{deliver:false,now:vnAt(16,4)})).json();
+  assert.equal(r2.outcome,'rate_limited');assert.equal(r2.guarded,true);assert.equal(r2.guardReason,'rate_limited');
+  assert.equal((await get('facebookPace')).guardUntil,vnAt(16,4)+6*3600000);
+  // Unlock via session-sync
+  const unlockPair=await (await call('/admin/facebook/pair',{accountId:'123456789'},admin)).json();
+  assert.equal((await call('/facebook/session-sync',session,{authorization:'Bearer '+unlockPair.token})).status,200);
+  assert.equal((await get('facebookPace')).guardUntil,0);
+  // Unlock via /resume command
+  await set('facebookPace',{nextAt:vnAt(20,0),guardUntil:vnAt(20,0)+86400000,guardReason:'checkpoint_required',guardStrikes:1,alertedAt:vnAt(20,0)});
+  await call('/telegram',{update_id:99001,message:{chat:{id:1,type:'private'},from:{id:1,first_name:'Owner'},text:'/resume'}},{'x-telegram-bot-api-secret-token':'fake'});
+  assert.equal((await get('facebookPace')).guardUntil,0);
+  const stRes=await (await call('/admin/facebook/status',undefined,admin)).json();
+  assert.equal(stRes.pacing.profile,'fast_guarded');assert.equal(stRes.pacing.guarded,false);assert.equal(stRes.pages.length,34);
+  check('session guard pauses on checkpoint or 2 consecutive login/429 errors, alerts owner only, and clears on session-sync or /resume');
   console.log(`${checks} Facebook integration checks passed`);
 }finally{await mf.dispose();}

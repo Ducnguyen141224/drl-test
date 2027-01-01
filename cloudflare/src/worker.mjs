@@ -11,10 +11,10 @@ import {inspectSession,sessionHealth,publicSessionHealth,RECOVERY_MS,RECOVERY_GA
 import {pollFacebook,facebookStatus,auditFacebookSource} from './facebook.mjs';
 import {saveFacebookSession,deleteFacebookSession,createFacebookPair,syncFacebookSession} from './facebook-session.mjs';
 
-export async function scheduledPoll(env){
+export async function scheduledPoll(env,{now=Date.now()}={}){
   // A missing IUH session must not stop the public Facebook source or durable deliveries.
-  try{await poll(env,{deliver:false});}finally{
-    try{await pollFacebook(env,{deliver:false});}finally{await drain(env);}
+  try{await poll(env,{deliver:false,now});}finally{
+    try{await pollFacebook(env,{deliver:false,now});}finally{await drain(env);}
   }
 }
 
@@ -142,8 +142,10 @@ export async function command(env,update,origin){
     const status=await facebookStatus(env);
     const ready=status.pages.filter(page=>page.outcome==='ready').length;
     const checked=status.pages.filter(page=>page.checkedAt).length;
-    text=`📘 Facebook IUH: ${status.pages.length} trang; đã kiểm tra ${checked}, đọc được dữ liệu ${ready}.\nQuét luân phiên 1 trang/phút; mỗi trang khoảng ${status.intervalMinutes} phút, giãn lịch khi nguồn lỗi.\nTrang chưa trả bài công khai không được coi là đã đọc thành công.`;
-    const labels={ready:'đọc được dữ liệu',not_checked:'chưa kiểm tra',no_public_posts:'chưa nhận được dữ liệu bài viết',login_required:'Facebook yêu cầu đăng nhập',browser_required:'Facebook yêu cầu trình duyệt',redirect_blocked:'chuyển hướng không được hỗ trợ',rate_limited:'Facebook giới hạn lượt đọc',http_error:'nguồn trả lỗi',fetch_error:'chưa kết nối được',response_too_large:'dữ liệu vượt giới hạn đọc',unsupported_content:'nguồn chưa trả trang HTML'};
+    const pacing=status.pacing;
+    const guardLine=pacing?.guarded?`\n⚠️ Đang tạm dừng bảo vệ tài khoản (${pacing.guardReason}) đến ${new Date(pacing.guardUntil+7*3600000).toISOString().slice(0,16).replace('T',' ')} (giờ VN).`:'';
+    text=`📘 Facebook IUH: ${status.pages.length} nguồn; đã kiểm tra ${checked}, đọc được dữ liệu ${ready}.\nQuét luân phiên 1 nguồn mỗi ${pacing.minGapMinutes}–${pacing.maxGapMinutes} phút (nghỉ đêm ${pacing.quietHoursVn} giờ VN); trang chính ~${pacing.priorityIntervalMinutes} phút, nguồn khác ~${pacing.standardIntervalMinutes} phút, giãn tối đa ${pacing.maxBackoffHours} giờ khi lỗi.${guardLine}\nTrang chưa trả bài công khai không được coi là đã đọc thành công.`;
+    const labels={ready:'đọc được dữ liệu',not_checked:'chưa kiểm tra',no_public_posts:'chưa nhận được dữ liệu bài viết',checkpoint_required:'Facebook yêu cầu checkpoint',login_required:'Facebook yêu cầu đăng nhập',browser_required:'Facebook yêu cầu trình duyệt',redirect_blocked:'chuyển hướng không được hỗ trợ',rate_limited:'Facebook giới hạn lượt đọc',http_error:'nguồn trả lỗi',fetch_error:'chưa kết nối được',response_too_large:'dữ liệu vượt giới hạn đọc',unsupported_content:'nguồn chưa trả trang HTML'};
     if(owner)text+='\n'+status.pages.map(page=>`${page.name}: ${labels[page.outcome]||'chưa đọc được dữ liệu'}; ${page.postCount} bài phù hợp`).join('\n');
   }else if(owner&&(cmd==='/dangnhap'||cmd==='/login')){
     // Verify with IUH, not merely the presence of a saved cookie. Unknown errors
@@ -153,7 +155,13 @@ export async function command(env,update,origin){
     else if(checked.auth==='expired'&&!await get(env,'session'))text='🔐 Chưa đăng nhập hoặc phiên đã hết hạn. Liên kết riêng hết hạn sau 10 phút, dùng một lần. Tự nhập mật khẩu/CAPTCHA tại đây; không gửi mật khẩu qua Telegram.\n'+await createTicket(env,origin);
     else text='⚠️ Chưa xác minh được phiên IUH (đang kiểm tra hoặc dịch vụ tạm lỗi). Chưa tạo liên kết đăng nhập để tránh đăng nhập lại không cần thiết. Hãy thử /dangnhap sau ít nhất 30 giây.';
   }else if(owner&&(cmd==='/pause'||cmd==='/resume')){
-    await put(env,'active',cmd==='/resume').run();text=cmd==='/resume'?'Đã bật theo dõi IUH mỗi phút và quét Facebook luân phiên.':'Đã tạm dừng quét IUH và Facebook. Webhook vẫn nhận lệnh; gửi /resume để bật lại.';
+    if(cmd==='/resume'){
+      await env.DB.batch([put(env,'active',true),put(env,'facebookPace',{nextAt:0,lastAt:0,guardUntil:0,guardReason:null,guardStrikes:0,alertedAt:null})]);
+      text='Đã bật theo dõi IUH mỗi phút và mở lại quét Facebook (nhịp 2–3 phút, nghỉ đêm 00:00–06:00 giờ VN).';
+    }else{
+      await put(env,'active',false).run();
+      text='Đã tạm dừng quét IUH và Facebook. Webhook vẫn nhận lệnh; gửi /resume để bật lại.';
+    }
   }else if(owner&&cmd==='/nhom'){
     text=groupList(await get(env,'groups',{}));
   }else if(owner&&cmd==='/tatnhom'){

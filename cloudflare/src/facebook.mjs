@@ -4,10 +4,47 @@ import {approvedGroups} from './groups.mjs';
 import {loadFacebookSession} from './facebook-session.mjs';
 import {verifyFacebookRegistration} from './registration.mjs';
 
-export const FACEBOOK_INTERVAL_MS=Math.max(10,IUH_FACEBOOK_PAGES.length)*60*1000;
+export const FACEBOOK_MIN_GAP_MS=2*60*1000;
+export const FACEBOOK_MAX_GAP_MS=3*60*1000;
+export const FACEBOOK_QUIET_START_VN=0;
+export const FACEBOOK_QUIET_END_VN=6;
+export const FACEBOOK_PRIORITY_INTERVAL_MS=60*60*1000;
+export const FACEBOOK_STANDARD_INTERVAL_MS=90*60*1000;
+export const FACEBOOK_MAX_BACKOFF_MS=12*3600*1000;
+export const FACEBOOK_INTERVAL_MS=FACEBOOK_STANDARD_INTERVAL_MS;
+const PAGE_JITTER_MS=5*60*1000;
+const GUARD_ALERT_COOLDOWN_MS=6*3600*1000;
+const PRIORITY_SLUGS=new Set([
+  'doanthanhnien.iuh',
+  'hoisinhvienIUH',
+  'FEET.IUH',
+  'doankhoathuongmaivadulich.iuh',
+  'doanhoikhoacntt.iuh',
+  'dknn.iuh',
+  'doanhoikhoacongnghenhietlanh',
+  'doictxhiuh',
+  'fceiuh',
+  'doankhoacokhi.iuh',
+]);
+const BROWSER_HEADERS={
+  accept:'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'accept-language':'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+  'user-agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'sec-fetch-dest':'document',
+  'sec-fetch-mode':'navigate',
+  'sec-fetch-site':'none',
+  'sec-fetch-user':'?1',
+  'upgrade-insecure-requests':'1',
+};
 const MAX_BODY=5000000,MAX_SCRIPT=1500000;
 const slugOf=page=>{const parts=new URL(page.url).pathname.split('/').filter(Boolean);return parts[0]==='groups'?'group-'+parts[1]:parts[0];};
 const keyOf=page=>'facebook:'+slugOf(page);
+const sourceIntervalMs=page=>PRIORITY_SLUGS.has(slugOf(page))?FACEBOOK_PRIORITY_INTERVAL_MS:FACEBOOK_STANDARD_INTERVAL_MS;
+export const isQuietHoursVn=(now=Date.now())=>{
+  const vnHour=new Date(now+7*3600000).getUTCHours();
+  return vnHour>=FACEBOOK_QUIET_START_VN&&vnHour<FACEBOOK_QUIET_END_VN;
+};
+const vnTimeText=ms=>new Date(ms+7*3600000).toISOString().slice(0,16).replace('T',' ')+' (giờ VN)';
 const timestamp=value=>{
   if(typeof value==='number'){
     const time=new Date(value<1e12?value*1000:value);
@@ -72,7 +109,8 @@ export async function readFacebookPage(response,page,{audit=false}={}){
     if(response.status>=300&&response.status<400){
       outcome='redirect_blocked';
       try{const target=new URL(response.headers.get('location'),page.url);redirectTarget=target.origin+target.pathname;if(['facebook.com','www.facebook.com'].includes(target.hostname)){
-        if(/^\/(?:login|checkpoint|privacy\/consent)/u.test(target.pathname))outcome='login_required';
+        if(/^\/checkpoint/u.test(target.pathname))outcome='checkpoint_required';
+        else if(/^\/(?:login|privacy\/consent)/u.test(target.pathname))outcome='login_required';
         else if(/^\/unsupportedbrowser/u.test(target.pathname))outcome='browser_required';
       }}catch{}
     }
@@ -119,14 +157,14 @@ export async function auditFacebookSource(env,index=0){
     const verification=target&&checks++<2?await verifyPost(env,target,Date.now()):null;
     observations.push({...observation,verification});
   }
-  return {source,index,outcome:read.outcome,diagnostics:read.diagnostics,observations,readOnly:true};
+  return {source,index,outcome:read.outcome,httpStatus:read.httpStatus||null,redirectTarget:read.redirectTarget||null,diagnostics:read.diagnostics,observations,readOnly:true};
 }
 
 async function fetchPublicPage(page,cookie=''){
   const signal=AbortSignal.timeout(8000),allowed=new URL(page.url);
   let address=page.url+'/',seen=new Set();
   for(let hop=0;hop<3;hop++){
-    const response=await fetch(address,{headers:{accept:'text/html','accept-language':'vi-VN,vi;q=0.9,en;q=0.7','user-agent':'Mozilla/5.0',...(cookie?{cookie}:{})},redirect:'manual',signal});
+    const response=await fetch(address,{headers:{...BROWSER_HEADERS,...(cookie?{cookie}:{})},redirect:'manual',signal});
     if(response.status<300||response.status>=400)return response;
     let target;try{target=new URL(response.headers.get('location'),address);}catch{return response;}
     // Allow only normal canonical redirects for this exact public page. Login,
@@ -136,14 +174,35 @@ async function fetchPublicPage(page,cookie=''){
   }
 }
 
-export async function facebookStatus(env){
-  const rows=(await sql(env,"SELECT key,value FROM kv WHERE key LIKE 'facebook:%'").all()).results;
+export async function facebookStatus(env,now=Date.now()){
+  const rows=(await sql(env,"SELECT key,value FROM kv WHERE key IN ('facebookPace','facebookSessionStatus') OR key LIKE 'facebook:%'").all()).results;
   const states=Object.fromEntries(rows.map(r=>[r.key,JSON.parse(r.value)]));
-  const session=await get(env,'facebookSessionStatus');
-  return {session:session?{stored:true,...session}: {stored:false},intervalMinutes:FACEBOOK_INTERVAL_MS/60000,pages:IUH_FACEBOOK_PAGES.map(page=>{
-    const state=states[keyOf(page)]||{};
-    return {name:page.name,url:page.url,outcome:state.outcome||'not_checked',checkedAt:state.checkedAt||null,lastSuccessAt:state.lastSuccessAt||null,nextAt:state.nextAt||null,postCount:state.filterVersion===REGISTRATION_FILTER_VERSION?state.posts?.length||0:0,pending:state.filterVersion===REGISTRATION_FILTER_VERSION?state.pending?.length||0:0,httpStatus:state.httpStatus||null,filterReasons:state.filterReasons||{},linkChecks:state.filterVersion===REGISTRATION_FILTER_VERSION?state.linkChecks||[]:[]};
-  })};
+  const session=states.facebookSessionStatus||null;
+  const pace=states.facebookPace||{};
+  const guarded=Boolean(pace.guardUntil&&pace.guardUntil>now);
+  return {
+    session:session?{stored:true,...session}:{stored:false},
+    intervalMinutes:FACEBOOK_INTERVAL_MS/60000,
+    pacing:{
+      profile:'fast_guarded',
+      minGapMinutes:FACEBOOK_MIN_GAP_MS/60000,
+      maxGapMinutes:FACEBOOK_MAX_GAP_MS/60000,
+      quietHoursVn:'00:00-06:00',
+      quietNow:isQuietHoursVn(now),
+      priorityIntervalMinutes:FACEBOOK_PRIORITY_INTERVAL_MS/60000,
+      standardIntervalMinutes:FACEBOOK_STANDARD_INTERVAL_MS/60000,
+      maxBackoffHours:FACEBOOK_MAX_BACKOFF_MS/3600000,
+      nextAllowedAt:pace.nextAt||null,
+      guarded,
+      guardReason:guarded?pace.guardReason:null,
+      guardUntil:guarded?pace.guardUntil:null,
+      guardStrikes:pace.guardStrikes||0,
+    },
+    pages:IUH_FACEBOOK_PAGES.map(page=>{
+      const state=states[keyOf(page)]||{};
+      return {name:page.name,url:page.url,priority:PRIORITY_SLUGS.has(slugOf(page)),outcome:state.outcome||'not_checked',checkedAt:state.checkedAt||null,lastSuccessAt:state.lastSuccessAt||null,nextAt:state.nextAt||null,postCount:state.filterVersion===REGISTRATION_FILTER_VERSION?state.posts?.length||0:0,pending:state.filterVersion===REGISTRATION_FILTER_VERSION?state.pending?.length||0:0,httpStatus:state.httpStatus||null,filterReasons:state.filterReasons||{},linkChecks:state.filterVersion===REGISTRATION_FILTER_VERSION?state.linkChecks||[]:[]};
+    }),
+  };
 }
 
 export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}={}){
@@ -153,9 +212,15 @@ export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}
   if(!await sql(env,"UPDATE leases SET until_ms=? WHERE id='facebook' AND until_ms<=? RETURNING id",until,now).first())return {busy:true};
   try{
     // Re-read after obtaining the lease: simultaneous scans cannot share stale state.
-    const rows=(await sql(env,"SELECT key,value FROM kv WHERE key IN ('active','facebookCursor','groups') OR key LIKE 'facebook:%'").all()).results;
+    const rows=(await sql(env,"SELECT key,value FROM kv WHERE key IN ('active','facebookCursor','facebookPace','groups') OR key LIKE 'facebook:%'").all()).results;
     const values=Object.fromEntries(rows.map(row=>[row.key,JSON.parse(row.value)]));
     if(!values.active)return {active:false};
+    const pace=values.facebookPace||{};
+    if(!force){
+      if(pace.guardUntil&&pace.guardUntil>now)return {guarded:true,guardReason:pace.guardReason,guardUntil:pace.guardUntil};
+      if(isQuietHoursVn(now))return {quietHours:true,resumeAtVn:'06:00'};
+      if(pace.nextAt&&pace.nextAt>now)return {paced:true,nextAt:pace.nextAt};
+    }
     const cursor=values.facebookCursor||0;
     let selected,state,index;
     for(let offset=0;offset<IUH_FACEBOOK_PAGES.length;offset++){
@@ -180,7 +245,38 @@ export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}
     result.posts=verified;
     const checkedAt=new Date(now).toISOString(),ready=result.outcome==='ready';
     const failures=ready?0:Math.min(6,(state.failures||0)+1);
-    const next={...state,filterVersion:REGISTRATION_FILTER_VERSION,outcome:result.outcome,httpStatus:result.httpStatus||null,redirectTarget:result.redirectTarget||null,checkedAt,failures,filterReasons:result.diagnostics?.filterReasons||{},nextAt:now+Math.min(6*3600000,FACEBOOK_INTERVAL_MS*2**Math.max(0,failures-1))};
+    const baseInterval=sourceIntervalMs(selected);
+    const pageJitter=ready?Math.floor(Math.random()*PAGE_JITTER_MS):0;
+    const nextPageAt=ready?now+baseInterval+pageJitter:now+Math.min(FACEBOOK_MAX_BACKOFF_MS,baseInterval*2**Math.max(0,failures-1));
+    const next={...state,filterVersion:REGISTRATION_FILTER_VERSION,outcome:result.outcome,httpStatus:result.httpStatus||null,redirectTarget:result.redirectTarget||null,checkedAt,failures,filterReasons:result.diagnostics?.filterReasons||{},nextAt:nextPageAt};
+    const gapMs=FACEBOOK_MIN_GAP_MS+Math.floor(Math.random()*(FACEBOOK_MAX_GAP_MS-FACEBOOK_MIN_GAP_MS+1));
+    const activeGuard=Boolean(pace.guardUntil&&pace.guardUntil>now);
+    const nextPace={nextAt:now+gapMs,lastAt:now,guardUntil:activeGuard?pace.guardUntil:0,guardReason:activeGuard?pace.guardReason:null,guardStrikes:0,alertedAt:activeGuard?(pace.alertedAt||null):null};
+    let guardAlert=null;
+    if(ready){
+      nextPace.guardUntil=0;nextPace.guardReason=null;nextPace.guardStrikes=0;nextPace.alertedAt=null;
+    }else if(result.outcome==='checkpoint_required'){
+      nextPace.guardStrikes=1;
+      nextPace.guardUntil=Math.max(nextPace.guardUntil,now+24*3600000);
+      nextPace.guardReason='checkpoint_required';
+      guardAlert=`⚠️ Facebook yêu cầu checkpoint trên tài khoản phụ. Bot đã tự tạm dừng quét Facebook đến ${vnTimeText(nextPace.guardUntil)} để bảo vệ tài khoản.\nHãy kiểm tra tài khoản trên trình duyệt, đồng bộ lại phiên mới hoặc gửi /resume để mở lại. Luồng IUH vẫn chạy bình thường.`;
+    }else if(result.outcome==='login_required'){
+      const strikes=(pace.guardStrikes||0)+1;
+      nextPace.guardStrikes=strikes;
+      if(strikes>=2){
+        nextPace.guardUntil=Math.max(nextPace.guardUntil,now+12*3600000);
+        nextPace.guardReason='login_required';
+        guardAlert=`⚠️ Facebook yêu cầu đăng nhập ${strikes} lần liên tiếp. Bot đã tự tạm dừng quét Facebook đến ${vnTimeText(nextPace.guardUntil)} để tránh làm khóa tài khoản.\nĐồng bộ lại phiên mới hoặc gửi /resume để mở lại. Luồng IUH vẫn chạy bình thường.`;
+      }
+    }else if(result.outcome==='rate_limited'){
+      const strikes=(pace.guardStrikes||0)+1;
+      nextPace.guardStrikes=strikes;
+      if(strikes>=2){
+        nextPace.guardUntil=Math.max(nextPace.guardUntil,now+6*3600000);
+        nextPace.guardReason='rate_limited';
+        guardAlert=`⚠️ Facebook trả HTTP 429 (giới hạn tần suất) ${strikes} lần liên tiếp. Bot đã tự tạm dừng quét Facebook đến ${vnTimeText(nextPace.guardUntil)} để bảo vệ tài khoản.\nLuồng IUH vẫn chạy bình thường.`;
+      }
+    }
     // First successful read is a baseline. A failed/empty read never erases history.
     if(ready){
       const known=state.registrationSeen||[];
@@ -223,9 +319,15 @@ export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}
       writes.push(sql(env,"INSERT OR IGNORE INTO outbox(id,chat,text,priority) SELECT ?||':'||recipient.value,recipient.value,?,CASE WHEN recipient.value=? THEN 1 ELSE 0 END FROM json_each(?) AS recipient WHERE recipient.value NOT LIKE '-%' OR EXISTS(SELECT 1 FROM kv WHERE key='groups' AND json_type(kv.value,'$.'||json_quote(CAST(recipient.value AS TEXT))) IS NOT NULL)",'fb-reg:'+digest,text,String(env.OWNER_CHAT_ID),JSON.stringify(recipients)));
     }
     next.linkChecks=linkChecks;
-    writes.push(put(env,keyOf(selected),next),put(env,'facebookCursor',(index+1)%IUH_FACEBOOK_PAGES.length));
+    if(guardAlert&&(!pace.alertedAt||now-pace.alertedAt>GUARD_ALERT_COOLDOWN_MS)){
+      const alertId='fb-guard:'+nextPace.guardReason+':'+Math.floor(now/GUARD_ALERT_COOLDOWN_MS);
+      writes.push(sql(env,'INSERT OR IGNORE INTO outbox(id,chat,text,priority) SELECT ?,?,?,2 WHERE (SELECT count(*) FROM outbox)<?',alertId,String(env.OWNER_CHAT_ID),guardAlert.slice(0,4000),LIMITS.outbox));
+      nextPace.alertedAt=now;
+    }
+    writes.push(put(env,keyOf(selected),next),put(env,'facebookCursor',(index+1)%IUH_FACEBOOK_PAGES.length),put(env,'facebookPace',nextPace));
     await env.DB.batch(writes);
     if(deliver)await drain(env);
-    return {page:slugOf(selected),outcome:next.outcome,httpStatus:next.httpStatus,redirectTarget:next.redirectTarget,posts:result.posts.length,queued:count,pending:(next.pending||[]).length,linkChecks,...(result.diagnostics?{diagnostics:result.diagnostics}:{})};
+    const guardedNow=Boolean(nextPace.guardUntil&&nextPace.guardUntil>now);
+    return {page:slugOf(selected),outcome:next.outcome,httpStatus:next.httpStatus,redirectTarget:next.redirectTarget,posts:result.posts.length,queued:count,pending:(next.pending||[]).length,linkChecks,guarded:guardedNow,guardReason:guardedNow?nextPace.guardReason:null,...(result.diagnostics?{diagnostics:result.diagnostics}:{})};
   }finally{await sql(env,"UPDATE leases SET until_ms=0 WHERE id='facebook' AND until_ms=?",until).run();}
 }
