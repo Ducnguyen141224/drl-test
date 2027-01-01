@@ -52,3 +52,65 @@ test('phân biệt điểm đầu vào, điểm bằng 0 và quyền lợi thậ
   for(const evidence of ['Điều kiện tham gia: đạt tối thiểu 80 điểm rèn luyện','Cộng 0 điểm rèn luyện','Được cộng 0,0 ĐRL','Sinh viên có 90 điểm rèn luyện','Sẽ được hướng dẫn xem điểm rèn luyện'])assert.equal(replace(evidence),null,evidence);
   for(const evidence of ['Được cộng điểm rèn luyện.','+3 ĐRL','Được cộng 0,5 điểm rèn luyện','Điểm rèn luyện được ghi nhận'])assert.ok(replace(evidence),evidence);
 });
+
+test('ứng viên thiếu ĐRL trong bài chỉ chuyển sang kiểm tra form khi cho phép và chưa bị phủ định',()=>{
+  const text=[
+    '🌸 CHIẾN DỊCH XUÂN YÊU THƯƠNG 2027 🌸',
+    'Mở đăng ký tham gia chiến dịch tình nguyện cùng Đoàn - Hội khoa Công nghệ Điện.',
+    '📅 Thời gian: Từ ngày 15/01/2027 đến ngày 17/01/2027.',
+    '📍 Địa điểm: Xã Hội Cư, tỉnh Đồng Tháp.',
+    '💌 Đăng ký tham gia: https://forms.gle/871vo6hf31iCQPjQ8',
+  ].join('\n');
+  assert.equal(parse({...raw,text}),null);
+  const res=assessFacebookPost({...raw,text},{now,allowFormPointsCheck:true});
+  assert.equal(res.reason,'needs_form_points');
+  assert.equal(res.post,undefined);
+  assert.equal(res.candidateForFormPoints.title,'CHIẾN DỊCH XUÂN YÊU THƯƠNG 2027');
+  assert.equal(res.candidateForFormPoints.eventTime,'Từ ngày 15/01/2027 đến ngày 17/01/2027.');
+  assert.equal(res.candidateForFormPoints.location,'Xã Hội Cư, tỉnh Đồng Tháp.');
+  assert.equal(res.candidateForFormPoints.pointsSource,'pending_form');
+  const negated=assessFacebookPost({...raw,text:text+'\nKhông được cộng điểm rèn luyện.'},{now,allowFormPointsCheck:true});
+  assert.equal(negated.reason,'no_confirmed_training_points');
+});
+
+test('bình chọn kèm nộp minh chứng cộng ĐRL dùng iuh.link và hạn có khoảng trắng quanh giờ',()=>{
+  const eurekaNow=Date.UTC(2026,10,1,3);
+  const text=[
+    '🔥 BÌNH CHỌN CHO 37 ĐỀ TÀI CỦA SINH VIÊN IUH TẠI EURÉKA 2026 🔥',
+    '37 đề tài đang tham gia bình chọn Poster Giải thưởng Euréka 2026.',
+    '⏰ Bình chọn trước 17 giờ 00, ngày 10/11/2026.',
+    'Sau khi bình chọn, sinh viên gửi minh chứng để được xem xét cộng điểm rèn luyện tại:',
+    '👉 LINK NỘP MINH CHỨNG BÌNH CHỌN:',
+    'https://iuh.link/Minh_chung_binh_chon_poster_giai_thuong_Eureka_2026/',
+  ].join('\n');
+  const post=parseFacebookPost({page:'Đoàn Thanh niên IUH',url:'https://www.facebook.com/doanthanhnien.iuh/posts/999',postedAt:'2026-10-29T03:00:00Z',text},{now:eurekaNow});
+  assert.ok(post);
+  assert.equal(post.isEvidenceSubmission,true);
+  assert.equal(post.sourceRegistrationUrl,'https://iuh.link/Minh_chung_binh_chon_poster_giai_thuong_Eureka_2026/');
+  assert.equal(post.deadline.expires,Date.UTC(2026,10,10,10,0));
+  assert.throws(()=>formatFacebookNotification({...post,registrationVerification:{status:'open'}}));
+  assert.equal(registrationUrl('https://iuh.link/Minh_chung_binh_chon_poster_giai_thuong_Eureka_2026/'),'https://iuh.link/Minh_chung_binh_chon_poster_giai_thuong_Eureka_2026/');
+});
+
+test('định dạng thông báo gọn, không lặp emoji, có thời gian/địa điểm và chọn tiêu đề sạch',()=>{
+  const text=[
+    '🌸 Xuân về gõ cửa, mang theo hơi ấm của tình yêu thương và sự sẻ chia cùng những câu chuyện thật đẹp trong mùa xuân mới này.',
+    'Chiến dịch Xuân Gieo Hạnh Phúc 2027 chính thức mở đơn đăng ký',
+    '✨ Được cộng điểm rèn luyện',
+    '📅 Thời gian diễn ra: 16-17/01/2027',
+    '📍 Địa điểm: Phường Phú An, TP.HCM',
+    '⏰ Hạn đăng ký: 23h59 ngày 10/01/2027',
+    'Đăng ký: https://forms.gle/ActiveRegistration',
+  ].join('\n');
+  const post=parse({...raw,text});
+  assert.ok(post);
+  assert.equal(post.title,'Chiến dịch Xuân Gieo Hạnh Phúc 2027 chính thức mở đơn đăng ký');
+  const msgPost=formatFacebookNotification({...post,registrationVerification:{status:'open'}});
+  assert.match(msgPost,/✅ Quyền lợi theo bài: Được cộng điểm rèn luyện/u);
+  assert.match(msgPost,/📅 Thời gian: 16-17\/01\/2027/u);
+  assert.match(msgPost,/📍 Địa điểm: Phường Phú An, TP\.HCM/u);
+  assert.match(msgPost,/⏰ Hạn: 23h59 ngày 10\/01\/2027/u);
+  assert.doesNotMatch(msgPost,/✨|⏰ ⏰/u);
+  const msgForm=formatFacebookNotification({...post,pointsSource:'form',pointsEvidence:'Cộng 2 điểm rèn luyện',registrationVerification:{status:'open'}});
+  assert.match(msgForm,/✅ Quyền lợi \(theo form\): Cộng 2 điểm rèn luyện/u);
+});

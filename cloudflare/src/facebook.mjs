@@ -32,7 +32,7 @@ function storyLinks(message,story){
 }
 
 function extractData(root,page){
-  const stack=[root],posts=[],observations=[],disqualified=[];const reasons={};let visited=0,publicPostCount=0;
+  const stack=[root],posts=[],formCandidates=[],observations=[],disqualified=[];const reasons={};let visited=0,publicPostCount=0;
   while(stack.length&&visited++<20000&&posts.length<30){
     const value=stack.pop();if(!value||typeof value!=='object')continue;
     const type=value['@type']||value.__typename;
@@ -51,16 +51,18 @@ function extractData(root,page){
       if(permalink&&typeof text==='string'){
         publicPostCount++;
         const raw={text:text.slice(0,20001),url:rawUrl,page:page.name,postedAt:timestamp(value.creation_time||value.datePublished||content.creation_time),links:storyLinks(message,value)};
-        const assessed=assessFacebookPost(raw);reasons[assessed.reason]=(reasons[assessed.reason]||0)+1;
-        if(assessed.post)posts.push(assessed.post);else disqualified.push(rawUrl);
-        if(observations.length<25)observations.push({...raw,reason:assessed.reason,candidate:assessed.post||null});
+        const assessed=assessFacebookPost(raw,{allowFormPointsCheck:true});reasons[assessed.reason]=(reasons[assessed.reason]||0)+1;
+        if(assessed.post)posts.push(assessed.post);
+        else if(assessed.candidateForFormPoints&&formCandidates.length<10)formCandidates.push(assessed.candidateForFormPoints);
+        else disqualified.push(rawUrl);
+        if(observations.length<25)observations.push({...raw,reason:assessed.reason,candidate:assessed.post||null,formCandidate:assessed.candidateForFormPoints||null});
       }
       // A nested shared post/comment is not a separate post published by this page.
       continue;
     }
     for(const [key,child] of Object.entries(value))if(!['comments','feedback','attachments','recommended_posts'].includes(key)&&child&&typeof child==='object')stack.push(child);
   }
-  return {posts:diffFacebookPosts([],posts),publicPostCount,observations,disqualified,reasons};
+  return {posts:diffFacebookPosts([],posts),formCandidates:diffFacebookPosts([],formCandidates),publicPostCount,observations,disqualified,reasons};
 }
 export const postsFromData=(root,page)=>extractData(root,page).posts;
 
@@ -77,7 +79,7 @@ export async function readFacebookPage(response,page,{audit=false}={}){
     await response.body?.cancel();return {posts:[],outcome,httpStatus:response.status,redirectTarget};
   }
   if(!/text\/html/iu.test(response.headers.get('content-type')||'')){await response.body?.cancel();return {posts:[],outcome:'unsupported_content'};}
-  const posts=[],observations=[],disqualified=[];const reasons={};let script='',size=0,total=0,overflow=false,publicPostCount=0,maxScript=0,parsedScripts=0;
+  const posts=[],formCandidates=[],observations=[],disqualified=[];const reasons={};let script='',size=0,total=0,overflow=false,publicPostCount=0,maxScript=0,parsedScripts=0;
   const parser=new HTMLRewriter().on('script[type="application/ld+json"], script[type="application/json"]',{
     element(){script='';size=0;},
     text(chunk){
@@ -86,7 +88,7 @@ export async function readFacebookPage(response,page,{audit=false}={}){
       if(size<=MAX_SCRIPT)script+=chunk.text;
       if(chunk.lastInTextNode&&size<=MAX_SCRIPT){
         if(/"(?:Story|SocialMediaPosting|BlogPosting|Article)"/u.test(script))try{
-          const parsed=extractData(JSON.parse(script),page);parsedScripts++;posts.push(...parsed.posts);publicPostCount+=parsed.publicPostCount;
+          const parsed=extractData(JSON.parse(script),page);parsedScripts++;posts.push(...parsed.posts);formCandidates.push(...parsed.formCandidates);publicPostCount+=parsed.publicPostCount;
           disqualified.push(...parsed.disqualified);if(audit)observations.push(...parsed.observations);
           for(const [reason,count] of Object.entries(parsed.reasons))reasons[reason]=(reasons[reason]||0)+count;
         }catch{}
@@ -97,8 +99,8 @@ export async function readFacebookPage(response,page,{audit=false}={}){
   const reader=parser.body.getReader();
   try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>MAX_BODY){overflow=true;await reader.cancel();break;}}}finally{reader.releaseLock();}
   const diagnostics={bytesRead:total,maxScriptChars:maxScript,parsedScripts,publicPosts:publicPostCount,filterReasons:reasons};
-  if(overflow)return {posts:[],outcome:'response_too_large',diagnostics};
-  return {posts:diffFacebookPosts([],posts).slice(0,25),outcome:publicPostCount?'ready':'no_public_posts',diagnostics,disqualified,...(audit?{observations:observations.slice(0,25)}:{})};
+  if(overflow)return {posts:[],formCandidates:[],outcome:'response_too_large',diagnostics};
+  return {posts:diffFacebookPosts([],posts).slice(0,25),formCandidates:diffFacebookPosts([],formCandidates).slice(0,10),outcome:publicPostCount?'ready':'no_public_posts',diagnostics,disqualified,...(audit?{observations:observations.slice(0,25)}:{})};
 }
 
 async function verifyPost(env,post,now){
@@ -113,7 +115,8 @@ export async function auditFacebookSource(env,index=0){
   const read=await readFacebookPage(await fetchPublicPage(source,session.cookie),source,{audit:true});
   const observations=[];let checks=0;
   for(const observation of read.observations||[]){
-    const verification=observation.candidate&&checks++<2?await verifyPost(env,observation.candidate,Date.now()):null;
+    const target=observation.candidate||observation.formCandidate;
+    const verification=target&&checks++<2?await verifyPost(env,target,Date.now()):null;
     observations.push({...observation,verification});
   }
   return {source,index,outcome:read.outcome,diagnostics:read.diagnostics,observations,readOnly:true};
@@ -169,9 +172,10 @@ export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}
       result=await readFacebookPage(response,selected);
     }catch{result={posts:[],outcome:'fetch_error'};}
     const verified=[],linkChecks=[];let verificationBudget=2;
-    for(const post of (result.posts||[]).slice(0,2)){
+    const toVerify=[...(result.posts||[]),...(result.formCandidates||[])].slice(0,2);
+    for(const post of toVerify){
       verificationBudget--;const verification=await verifyPost(env,post,now);linkChecks.push({post:post.url,title:post.title,sourceRegistrationUrl:post.sourceRegistrationUrl,...verification});
-      if(verification.status==='open')verified.push({...post,registrationUrl:verification.url,registrationVerification:verification,registrationKey:post.id+'|'+post.sourceRegistrationUrl});
+      if(verification.status==='open')verified.push({...post,pointsEvidence:verification.pointsEvidence||post.pointsEvidence,pointsSource:verification.pointsSource||post.pointsSource||'post',registrationUrl:verification.url,registrationVerification:verification,registrationKey:post.id+'|'+post.sourceRegistrationUrl});
     }
     result.posts=verified;
     const checkedAt=new Date(now).toISOString(),ready=result.outcome==='ready';
@@ -182,7 +186,11 @@ export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}
       const known=state.registrationSeen||[];
       const fresh=state.initialized?result.posts.filter(post=>!known.includes(post.registrationKey)):[];
       const rejected=new Set(result.disqualified||[]);
-      const previous=state.filterVersion===REGISTRATION_FILTER_VERSION?(state.pending||[]).filter(post=>!rejected.has(post.url)&&assessFacebookPost(post,{now}).post):[];
+      const previous=state.filterVersion===REGISTRATION_FILTER_VERSION?(state.pending||[]).filter(post=>{
+        if(rejected.has(post.url))return false;
+        const recheck=assessFacebookPost(post,{now,allowFormPointsCheck:post?.pointsSource==='form'});
+        return Boolean(recheck.post||(post?.pointsSource==='form'&&recheck.candidateForFormPoints));
+      }):[];
       const pending=diffFacebookPosts([], [...previous,...fresh]);
       if(pending.length>40)return {backlogFull:true,page:slugOf(selected)};
       next.pending=pending;next.posts=result.posts;next.initialized=true;next.lastSuccessAt=checkedAt;
@@ -196,8 +204,8 @@ export async function pollFacebook(env,{now=Date.now(),force=false,deliver=true}
       if(fresh){next.pending[0]=fresh;deliverableKey=fresh.registrationKey;}
       else if(verificationBudget>0){
         const verification=await verifyPost(env,post,now);linkChecks.push({post:post.url,status:verification.status});
-        if(verification.status==='open'){next.pending[0]={...post,registrationUrl:verification.url,registrationVerification:verification};deliverableKey=post.registrationKey;}
-        else if(['closed','expired','title_mismatch','not_registration'].includes(verification.status))next.pending.shift();
+        if(verification.status==='open'){next.pending[0]={...post,pointsEvidence:verification.pointsEvidence||post.pointsEvidence,pointsSource:verification.pointsSource||post.pointsSource||'post',registrationUrl:verification.url,registrationVerification:verification};deliverableKey=post.registrationKey;}
+        else if(['closed','expired','title_mismatch','not_registration','no_confirmed_training_points'].includes(verification.status))next.pending.shift();
         else next.pending[0]={...post,registrationVerification:{status:'unverified'}};
       }else next.pending[0]={...post,registrationVerification:{status:'unverified'}};
     }

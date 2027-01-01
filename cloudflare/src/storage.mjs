@@ -44,19 +44,21 @@ export async function drain(env){
       let verification=registrations.get(digest);
       if(!verification){
         const post=await get(env,'fb-registration:'+digest);
-        if(!post||!assessFacebookPost(post,{now}).post)verification={status:'invalid'};
+        const recheck=post?assessFacebookPost(post,{now,allowFormPointsCheck:post.pointsSource==='form'}):null;
+        const validPost=Boolean(recheck&&(recheck.post||(post.pointsSource==='form'&&recheck.candidateForFormPoints&&post.pointsEvidence)));
+        if(!validPost)verification={status:'invalid'};
         else if(post.registrationVerification?.status==='open'&&now-Date.parse(post.registrationVerification.checkedAt)<60000)verification=post.registrationVerification;
         else if(formChecks<1&&await budget(env,'facebookLink')){
           formChecks++;verification=await verifyFacebookRegistration(post,{now});
           if(verification.status==='open'){
-            const refreshed={...post,registrationUrl:verification.url,registrationVerification:verification};
+            const refreshed={...post,pointsEvidence:verification.pointsEvidence||post.pointsEvidence,pointsSource:verification.pointsSource||post.pointsSource,registrationUrl:verification.url,registrationVerification:verification};
             await env.DB.batch([put(env,'fb-registration:'+digest,refreshed),sql(env,'UPDATE outbox SET text=? WHERE substr(id,1,?)=?',formatFacebookNotification(refreshed),prefix.length,prefix)]);
           }
         }else verification={status:'deferred'};
         registrations.set(digest,verification);
       }
       if(verification.status!=='open'){
-        const stopped=['invalid','closed','expired','not_registration','title_mismatch'].includes(verification.status);
+        const stopped=['invalid','closed','expired','not_registration','title_mismatch','no_confirmed_training_points'].includes(verification.status);
         await sql(env,'UPDATE outbox SET due=? WHERE substr(id,1,?)=?',stopped?Number.MAX_SAFE_INTEGER:now+15*60000,prefix.length,prefix).run();continue;
       }
     }

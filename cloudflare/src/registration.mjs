@@ -1,4 +1,4 @@
-import {fold,registrationUrl,REGISTRATION_FILTER_VERSION} from '../../src/facebook-events.js';
+import {fold,registrationUrl,pointsEvidence,REGISTRATION_FILTER_VERSION} from '../../src/facebook-events.js';
 
 const ignored=new Set('dang ky ki tham gia thamdu form phieu don google forms cho cac sinh vien trong tai nam truong iuh thong bao quyen loi diem ren luyen ghi nhan duoc se cong han ngay chuong trinh hoat dong nhung cua voi va khi ban doan hoi khoa dai hoc nghiep thanh pho chi minh'.split(' '));
 const generic=new Set('hoi thao toa dam cuoc thi tap huan su kien du thi'.split(' '));
@@ -11,15 +11,18 @@ function matchesEvent(post,title){
   return overlap.length>=2&&overlap.some(word=>/[a-z]/u.test(word)&&!generic.has(word));
 }
 
-async function inspectForm(response,url){
+async function inspectForm(response,url,{allowEvidenceSubmit=false}={}){
   if(response.status===401||response.status===403){await response.body?.cancel();return {status:'requires_login',httpStatus:response.status};}
   if(!response.ok){await response.body?.cancel();return {status:'unavailable',httpStatus:response.status};}
   if(!/text\/html/iu.test(response.headers.get('content-type')||'')){await response.body?.cancel();return {status:'unsupported_content'};}
   let title='',body='',skip=0,hasForm=false,questions=0,size=0,overflow=false;
+  const addBreak=()=>{if(!skip&&body.length<60000)body+='\n';};
   const document=new HTMLRewriter()
     .on('title',{text(chunk){if(title.length<500)title+=chunk.text;}})
-    .on('body',{text(chunk){if(!skip&&body.length<40000)body+=chunk.text;}})
+    .on('body',{text(chunk){if(!skip&&body.length<60000)body+=chunk.text;}})
     .on('script,style',{element(element){skip++;element.onEndTag(()=>skip--);}})
+    .on('div,p,li,tr,h1,h2,h3,h4,section',{element(element){addBreak();element.onEndTag(addBreak);}})
+    .on('br',{element(){addBreak();}})
     .on('form',{element(element){try{const action=new URL(element.getAttribute('action'),url);if(action.hostname==='docs.google.com'&&/\/formResponse$/u.test(action.pathname)&&(element.getAttribute('method')||'get').toLowerCase()==='post')hasForm=true;}catch{}}})
     .on('input:not([type="hidden"]),textarea,select,[role="listitem"],[role="radiogroup"]',{element(){questions++;}})
     .transform(response);
@@ -29,9 +32,13 @@ async function inspectForm(response,url){
   if(/no longer accepting responses|not accepting responses|form has been closed|bieu mau.{0,40}(?:khong con|ngung|khong).{0,30}nhan (?:cau tra loi|phan hoi)|da dong (?:bieu mau|dang ky)/u.test(text))return {status:'closed',title:heading};
   if(overflow)return {status:'response_too_large'};
   if(/you need permission|request access|ban can co quyen|you need to sign in|can dang nhap de (?:dien|tra loi)/u.test(text))return {status:'requires_login',title:heading};
-  if(/\b(?:khao sat|danh gia|phan hoi|binh chon|vote|diem danh|check.?in|quyen gop|ung ho|nhan giay chung nhan)\b/u.test(fold(heading)))return {status:'not_registration',title:heading};
+  const blockedHeading=allowEvidenceSubmit
+    ?/\b(?:khao sat|danh gia|phan hoi|diem danh|check.?in|quyen gop|ung ho|nhan giay chung nhan)\b/u
+    :/\b(?:khao sat|danh gia|phan hoi|binh chon|vote|diem danh|check.?in|quyen gop|ung ho|nhan giay chung nhan)\b/u;
+  if(blockedHeading.test(fold(heading)))return {status:'not_registration',title:heading};
   if(!hasForm||!questions)return {status:'unverified_form',title:heading};
-  return {status:'open',title:heading};
+  const formPoints=pointsEvidence(body);
+  return {status:'open',title:heading,...(formPoints?{pointsEvidence:formPoints}:{})};
 }
 
 // Never submit a form or forward the Facebook session to registration providers.
@@ -55,15 +62,18 @@ export async function verifyFacebookRegistration(post,{now=Date.now()}={}){
       }
       // Microsoft Forms requires client rendering; do not label it verified from a shell.
       if(new URL(url).hostname!=='docs.google.com'){await response.body?.cancel();return {status:'requires_browser'};}
-      const inspected=await inspectForm(response,url);
+      const inspected=await inspectForm(response,url,{allowEvidenceSubmit:Boolean(post.isEvidenceSubmission)});
       if(inspected.status!=='open')return {...inspected,sourceUrl};
       if(!matchesEvent(post,inspected.title))return {status:'title_mismatch',title:inspected.title,sourceUrl};
-      return {...inspected,url,sourceUrl,checkedAt:new Date(now).toISOString()};
+      const needsFormPoints=!post.pointsEvidence||post.pointsSource==='form';
+      if(needsFormPoints&&!inspected.pointsEvidence)return {status:'no_confirmed_training_points',title:inspected.title,sourceUrl};
+      return {...inspected,url,sourceUrl,checkedAt:new Date(now).toISOString(),...(needsFormPoints?{pointsEvidence:inspected.pointsEvidence,pointsSource:'form'}:{})};
     }
   }catch{return {status:'unavailable'};}
 }
 
 export async function verifiedFacebookPost(post,options){
   const verification=await verifyFacebookRegistration(post,options);
-  return verification.status==='open'?{...post,registrationUrl:verification.url,registrationVerification:verification,registrationKey:post.id+'|'+post.sourceRegistrationUrl}:null;
+  if(verification.status!=='open')return null;
+  return {...post,pointsEvidence:verification.pointsEvidence||post.pointsEvidence,pointsSource:verification.pointsSource||post.pointsSource||'post',registrationUrl:verification.url,registrationVerification:verification,registrationKey:post.id+'|'+post.sourceRegistrationUrl};
 }

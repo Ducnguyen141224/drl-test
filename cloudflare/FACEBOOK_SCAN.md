@@ -1,6 +1,6 @@
 # Quét Facebook tự động
 
-Worker quét 26 trang và 6 nhóm trong `src/facebook-events.js`, dùng Cron hiện có mỗi phút. Mỗi lượt chỉ lấy một nguồn; một nguồn được đọc lại sau tối thiểu 32 phút. Chu kỳ tự tăng theo số nguồn. Các nguồn lỗi được giãn lịch đến tối đa 6 giờ. Luồng này chạy độc lập với phiên đăng nhập IUH.
+Worker quét 28 trang và 6 nhóm trong `src/facebook-events.js`, dùng Cron hiện có mỗi phút. Mỗi lượt chỉ lấy một nguồn; một nguồn được đọc lại sau tối thiểu 34 phút. Chu kỳ tự tăng theo số nguồn. Các nguồn lỗi được giãn lịch đến tối đa 6 giờ. Luồng này chạy độc lập với phiên đăng nhập IUH.
 
 Đọc Facebook bằng phiên đã đồng bộ → parse JSON-LD/Relay Story → xác định hoạt động đang mời đăng ký và quyền lợi điểm rèn luyện → lấy đúng link trong bài → kiểm tra form → lịch sử D1 → hàng đợi Telegram.
 
@@ -25,7 +25,7 @@ node scripts/manage.mjs facebook-status
 node scripts/manage.mjs facebook-check
 ```
 
-`facebook-check` kiểm tra một trang kế tiếp ngay, vẫn chỉ hoạt động khi chế độ theo dõi đang bật. Endpoint tương ứng `/admin/facebook/status` và `/admin/facebook/check` yêu cầu khóa admin hiện có. `POST /admin/facebook/audit` với `{ "index": 0 }` kiểm tra một nguồn (0–31), trả bằng chứng/lý do loại và kết quả form, không tạo/gửi thông báo. `linkChecks` trong trạng thái lưu link gốc và lý do form bị giữ lại.
+`facebook-check` kiểm tra một trang kế tiếp ngay, vẫn chỉ hoạt động khi chế độ theo dõi đang bật. Endpoint tương ứng `/admin/facebook/status` và `/admin/facebook/check` yêu cầu khóa admin hiện có. `POST /admin/facebook/audit` với `{ "index": 0 }` kiểm tra một nguồn (0–33), trả bằng chứng/lý do loại và kết quả form, không tạo/gửi thông báo. `linkChecks` trong trạng thái lưu link gốc và lý do form bị giữ lại.
 
 `ready` nghĩa là thực sự đọc được cấu trúc bài công khai, có thể không có bài khớp từ khóa. `login_required` nghĩa là nguồn yêu cầu đăng nhập. `no_public_posts` nghĩa là nhận HTML nhưng chưa có dữ liệu bài viết để đọc; không được tính là thành công.
 
@@ -95,9 +95,9 @@ Kiểm tra lại 14h36 ngày 01/01/2027. Đã sửa nhận nhầm điểm đầu
 
 Khoa Nhiệt lạnh có [bài Xuân Yêu Thương 2027](https://www.facebook.com/doanhoikhoacongnghenhietlanh/posts/pfbid036h48zWRsdn6ZacRNh34z2okSsMyw3KndrU7ioEh78ZgLsxdxwNbPkfRkRuhfQCppl). [Form](https://forms.gle/LNYFBqihr4qCLknn7) trên Chrome khớp lịch 16–17/01/2027, phí 369.000 đồng và 3 điểm. Worker nhận 401 nên giữ lại.
 
-## Danh sách đầy đủ 32 nguồn đang quét (chỉ mục 0–31)
+## Danh sách đầy đủ 34 nguồn đang quét (chỉ mục 0–33)
 
-Đồng bộ theo `IUH_FACEBOOK_PAGES` trong `src/facebook-events.js` (26 fanpage + 6 nhóm; mỗi phút quét 1 nguồn, tối thiểu 32 phút/nguồn). Dùng `POST /admin/facebook/audit` với `{ "index": 0..31 }` để kiểm tra từng nguồn.
+Đồng bộ theo `IUH_FACEBOOK_PAGES` trong `src/facebook-events.js` (28 fanpage + 6 nhóm; mỗi phút quét 1 nguồn, tối thiểu 34 phút/nguồn). Dùng `POST /admin/facebook/audit` với `{ "index": 0..33 }` để kiểm tra từng nguồn.
 
 | Index | Loại | Tên nguồn | Đường dẫn |
 | ---: | --- | --- | --- |
@@ -133,3 +133,30 @@ Khoa Nhiệt lạnh có [bài Xuân Yêu Thương 2027](https://www.facebook.com
 | 29 | Fanpage | Đoàn khoa Hóa IUH | https://www.facebook.com/iuhchem |
 | 30 | Fanpage | Đoàn – Hội Viện Tài chính Kế toán IUH | https://www.facebook.com/tuoitresfa |
 | 31 | Fanpage | Liên chi hội Viện KHCN và Quản lý Môi trường IUH | https://www.facebook.com/lchiesem.iuh |
+| 32 | Fanpage | CLB Kỹ năng IUH | https://www.facebook.com/CAULACBOKYNANGIUH |
+| 33 | Fanpage | Đội Công tác Xã hội IUH | https://www.facebook.com/doictxhiuh |
+
+## Đối chiếu bot Yuki trong nhóm Zalo ĐRL IUH (01/01/2027)
+
+Đọc toàn bộ lịch sử tin nhắn do bot `Yuki` đăng trong cộng đồng Zalo `ĐRL IUH` (từ 19/12/2026 đến 31/12/2026, chỉ đọc không gửi tin) cho thấy 6 nguồn Facebook (đều là Fanpage công khai) cùng cổng `doantn.iuh.edu.vn`:
+- 4 nguồn đã có sẵn: `FEET.IUH`, `doankhoathuongmaivadulich.iuh`, `hoisinhvienIUH`, `sviuh`.
+- 2 nguồn mới đã bổ sung vào danh sách quét (chỉ mục `32–33`): `CAULACBOKYNANGIUH` (CLB Kỹ năng IUH) và `doictxhiuh` (Fanpage Đội Công tác Xã hội IUH; trước đây chỉ có nhóm `groups/376517212386027`). Không có nhóm kín mới nào cần yêu cầu tham gia.
+
+## Kiểm tra 3 bài viết mẫu & nâng cấp bộ lọc/định dạng (01/01/2027, phiên bản `9d1b5a1a-81d0-46cf-9d92-86a71d9e59a8`)
+
+- **3 trang trong 3 ảnh kiểm tra đều đã có sẵn trong danh sách 34 nguồn** (không thêm trùng):
+  - `Đoàn - Hội khoa Công nghệ Điện` → `FEET.IUH` (index `2`).
+  - `Đoàn Thanh niên Đại học Công nghiệp Thành phố Hồ Chí Minh` → `doanthanhnien.iuh` (index `1`).
+  - `Khoa Công Nghệ Điện Tử - IUH` → `khoacongnghedientuiuh` (index `6`).
+- **Nâng cấp bộ lọc & kiểm chứng form**:
+  - Hỗ trợ kiểm tra bằng chứng cộng điểm rèn luyện trực tiếp trong Google Form mở công khai khi bài viết không ghi dòng điểm (bài có câu phủ định điểm vẫn bị loại ngay; form thiếu câu cộng điểm bị giữ lại với trạng thái `no_confirmed_training_points`). Đã kiểm chứng thật qua Miniflare với bài `FEET.IUH` và form `https://forms.gle/871vo6hf31iCQPjQ8` (tìm thấy `"Cộng 2 điểm rèn luyện"`).
+  - Bổ sung link rút gọn chính thức `https://iuh.link/...` vào allowlist kiểm tra redirect (bắt buộc phân giải về Google Form hợp lệ trước khi phát thông báo; redirect ra miền khác bị từ chối).
+  - Hỗ trợ bài dạng bình chọn + nộp minh chứng cộng ĐRL và sửa regex đọc hạn có khoảng trắng quanh chữ `giờ` (ví dụ `17 giờ 00, ngày 10/11/2026`).
+- **Định dạng thông báo gọn, sạch**:
+  - Loại bỏ emoji/ký hiệu trang trí lặp đầu–cuối ở tiêu đề, câu quyền lợi và hạn; tách rõ dòng `📅 Thời gian:` và `📍 Địa điểm:` khi bài ghi nhãn rõ; phân biệt `✅ Quyền lợi theo bài:` và `✅ Quyền lợi (theo form):`.
+- **Audit trực tiếp sau deploy (`9d1b5a1a-81d0-46cf-9d92-86a71d9e59a8`)**:
+  - `/health` trả `freeOnlyConfiguration: true`, `/admin/facebook/status` xác nhận `34` nguồn (`intervalMinutes: 34`), phiên `…8690` còn lưu.
+  - `index 32` (`CLB Kỹ năng IUH`): `no_public_posts` (`publicPosts: 0`).
+  - `index 33` (`Đội Công tác Xã hội IUH`): `ready` (`publicPosts: 1`, `not_open_registration`).
+  - `index 10` (`dknn.iuh`) & `index 21` (`doanhoikhoacongnghenhietlanh`): `candidate`, tiêu đề/quyền lợi/thời gian/địa điểm trích xuất sạch; form trả `401 requires_login`.
+  - `index 31` (`lchiesem.iuh`): chuyển sang `needs_form_points` kèm `eventTime`/`location` đúng; form trả `401 requires_login` nên giữ lại chưa phát. (Ghi chú nhỏ: đoạn giới thiệu dài hơn 160 ký tự ở bài này khiến tiêu đề dự phòng cắt từ câu mở đầu — sẽ tinh chỉnh thêm khi cần.)

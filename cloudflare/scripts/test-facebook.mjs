@@ -9,19 +9,22 @@ const bundle=fileURLToPath(new URL('../.private/facebook-test-worker.mjs',import
 await build({entryPoints:[fileURLToPath(new URL('../test/facebook-harness.mjs',import.meta.url))],outfile:bundle,bundle:true,format:'esm',platform:'browser',target:'es2022'});
 let calls=[],delivered=[],mode='ok',version=1,checks=0,hold=false,enteredResolve,holdResolve,expectedCookie='',formMode='open',formCalls=0;
 const invitation='[CTXH] Chiến dịch Xuân Yêu Thương 2027\nMở đăng ký tham gia chiến dịch tại Đồng Tháp.\nQuyền lợi: được cộng 3 điểm rèn luyện.\nĐăng ký: https://forms.gle/ActiveRegistration';
+const noPointsInvitation='[CTXH] Chiến dịch Xuân Yêu Thương 2027\nMở đăng ký tham gia chiến dịch tại Đồng Tháp.\nThời gian: 15/01/2027 - 17/01/2027\nĐịa điểm: Xã Hội Cư, Đồng Tháp\nĐăng ký: https://forms.gle/ActiveRegistration';
+const iuhLinkInvitation='[CTXH] Chiến dịch Xuân Yêu Thương 2027\nMở đăng ký tham gia chiến dịch tại Đồng Tháp.\nQuyền lợi: được cộng 3 điểm rèn luyện.\nĐăng ký: https://iuh.link/Xuan_Yeu_Thuong_2027/';
 const post=(id,text=invitation)=>({'@type':'SocialMediaPosting',articleBody:text,url:`https://www.facebook.com/sviuh/posts/${id}?__cft__=tracking`,datePublished:new Date().toISOString()});
-const html=()=>'<html><script type="application/ld+json">'+JSON.stringify({'@graph':Array.from({length:version},(_,i)=>post(String(i+1),mode==='unrelated'?'Chúc mừng năm mới':undefined))})+'</script></html>';
+const html=()=>'<html><script type="application/ld+json">'+JSON.stringify({'@graph':Array.from({length:version},(_,i)=>post(String(i+1),mode==='unrelated'?'Chúc mừng năm mới':mode==='no-points'?noPointsInvitation:mode==='iuh-link'?iuhLinkInvitation:undefined))})+'</script></html>';
 const mf=new Miniflare({modules:true,scriptPath:bundle,compatibilityDate:'2026-07-01',d1Databases:['DB'],bindings:{FREE_ONLY:'true',TELEGRAM_TOKEN:'fake',OWNER_CHAT_ID:'1',SESSION_KEY:'fake',WEBHOOK_SECRET:'fake',ADMIN_SECRET:'fake'},outboundService:async request=>{
   const url=new URL(request.url);
   if(url.hostname==='api.telegram.org'){delivered.push(await request.json());return Response.json({ok:true,result:{message_id:1}});}
-  if(['forms.gle','docs.google.com'].includes(url.hostname)){
+  if(['forms.gle','docs.google.com','iuh.link'].includes(url.hostname)){
     formCalls++;assert.equal(request.method,'GET');assert.equal(request.headers.has('cookie'),false);
     if(formMode==='redirect-external')return new Response('',{status:302,headers:{location:'https://evil.test/private'}});
-    if(url.hostname==='forms.gle')return new Response('',{status:302,headers:{location:`https://docs.google.com/forms/d/e/${formMode==='moved'?'MovedRegistration':'RealRegistration'}/viewform?usp=sf_link`}});
+    if(url.hostname==='forms.gle'||url.hostname==='iuh.link')return new Response('',{status:302,headers:{location:`https://docs.google.com/forms/d/e/${formMode==='moved'?'MovedRegistration':'RealRegistration'}/viewform?usp=sf_link`}});
     if(formMode==='login')return new Response('Sign in',{status:401,headers:{'content-type':'text/html'}});
     if(formMode==='closed')return new Response('<title>Xuân Yêu Thương 2027</title><body>This form is no longer accepting responses.</body>',{headers:{'content-type':'text/html'}});
     const title=formMode==='wrong'?'Đăng ký hội thảo tài chính kế toán':formMode==='wrong-year'?'Đăng ký chiến dịch Xuân Yêu Thương 2026':'Đăng ký chiến dịch Xuân Yêu Thương 2027';
-    return new Response(`<title>${title}</title><body><form action="${url.origin+url.pathname.replace('viewform','formResponse')}" method="POST"><input name="entry.123" aria-label="MSSV"></form></body>`,{headers:{'content-type':'text/html'}});
+    const extra=formMode==='form-points'?'<div>Cộng 2 điểm rèn luyện</div>':'';
+    return new Response(`<title>${title}</title><body>${extra}<form action="${url.origin+url.pathname.replace('viewform','formResponse')}" method="POST"><input name="entry.123" aria-label="MSSV"></form></body>`,{headers:{'content-type':'text/html'}});
   }
   assert.equal(url.hostname,'www.facebook.com');assert.equal(request.headers.get('cookie')||'',expectedCookie);calls.push(url.href);
   if(hold){enteredResolve();await new Promise(resolve=>{holdResolve=resolve;});}
@@ -127,5 +130,18 @@ try{
   const obsolete=await (await call('/admin/facebook/pair',{accountId:'123456789'},admin)).json();
   await call('/admin/facebook/pair',{accountId:'123456789'},admin);
   assert.equal((await call('/facebook/session-sync',session,{authorization:'Bearer '+obsolete.token})).status,409);check('malformed cookies and replaced pairing tokens cannot install a session');
+  await db.prepare('DELETE FROM outbox').run();await db.prepare("DELETE FROM kv WHERE key LIKE 'facebook:%'").run();
+  mode='no-points';version=1;formMode='open';await scan();
+  version=2;formMode='form-points';const fpOpen=await scan();assert.equal(fpOpen.queued,1);
+  const fpRows=(await db.prepare('SELECT text FROM outbox').all()).results;assert.equal(fpRows.length,3);
+  assert.ok(fpRows.every(r=>r.text.includes('✅ Quyền lợi (theo form): Cộng 2 điểm rèn luyện')&&r.text.includes('📅 Thời gian: 15/01/2027 - 17/01/2027')&&r.text.includes('📍 Địa điểm: Xã Hội Cư, Đồng Tháp')));
+  await db.prepare('DELETE FROM outbox').run();version=3;formMode='open';const fpMissing=await scan();assert.equal(fpMissing.queued,0);assert.equal(fpMissing.linkChecks[0].status,'no_confirmed_training_points');
+  check('missing post points can be confirmed from an open matching Google Form and rejected when absent');
+  await db.prepare('DELETE FROM outbox').run();await db.prepare("DELETE FROM kv WHERE key LIKE 'facebook:%'").run();
+  mode='iuh-link';version=1;formMode='open';await scan();
+  version=2;const iuhOk=await scan();assert.equal(iuhOk.queued,1);
+  const iuhRows=(await db.prepare('SELECT text FROM outbox').all()).results;assert.ok(iuhRows.every(r=>r.text.includes('📝 Đăng ký: https://docs.google.com/forms/d/e/RealRegistration/viewform?usp=sf_link')));
+  await db.prepare('DELETE FROM outbox').run();version=3;formMode='redirect-external';const iuhBad=await scan();assert.equal(iuhBad.queued,0);assert.equal(iuhBad.linkChecks[0].status,'redirect_rejected');
+  check('official iuh.link shortener resolves only to an allowed Google Form and rejects external redirects');
   console.log(`${checks} Facebook integration checks passed`);
 }finally{await mf.dispose();}
